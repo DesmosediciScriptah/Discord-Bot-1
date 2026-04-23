@@ -12,12 +12,17 @@ import {
   type Role,
   type Guild,
 } from "discord.js";
+import { randomBytes } from "node:crypto";
 import { db } from "@workspace/db";
 import { verifiedUsersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger";
 
 const VERIFIED_ROLE_NAME = "Verified";
+
+function generateUniqueCode(): string {
+  return "IQB-" + randomBytes(4).toString("hex").toUpperCase();
+}
 
 async function getOrCreateVerifiedRole(guild: Guild): Promise<Role> {
   let role = guild.roles.cache.find((r) => r.name === VERIFIED_ROLE_NAME);
@@ -42,6 +47,7 @@ async function logVerification(
   interaction: ChatInputCommandInteraction,
   iqbrokerId: string,
   email: string,
+  uniqueCode: string,
   alreadyVerified: boolean,
 ) {
   const webhook = getWebhookClient();
@@ -58,15 +64,18 @@ async function logVerification(
   const embed = new EmbedBuilder()
     .setTitle(title)
     .setColor(color)
-    .setThumbnail(
-      interaction.user.displayAvatarURL({ size: 128 }),
-    )
+    .setThumbnail(interaction.user.displayAvatarURL({ size: 128 }))
     .addFields(
-      { name: "Discord User", value: `<@${interaction.user.id}> (${interaction.user.tag})`, inline: false },
+      {
+        name: "Discord User",
+        value: `<@${interaction.user.id}> (${interaction.user.tag})`,
+        inline: false,
+      },
       { name: "Discord ID", value: interaction.user.id, inline: true },
       { name: "Server", value: interaction.guild?.name ?? "Unknown", inline: true },
-      { name: "IQbroker Account ID", value: iqbrokerId, inline: true },
-      { name: "Email", value: email, inline: true },
+      { name: "IQbroker Account ID", value: `||${iqbrokerId}||`, inline: true },
+      { name: "Email", value: `||${email}||`, inline: true },
+      { name: "Unique Code", value: `||${uniqueCode}||`, inline: true },
     )
     .setFooter({ text: "IQbroker Verification System" })
     .setTimestamp();
@@ -133,12 +142,14 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
   });
 
   if (existing) {
-    await logVerification(interaction, accountId, email, true);
+    await logVerification(interaction, accountId, email, existing.uniqueCode, true);
     await interaction.editReply(
       "You have already been verified! If you have an issue, please contact an admin.",
     );
     return;
   }
+
+  const uniqueCode = generateUniqueCode();
 
   const member = interaction.member as GuildMember;
   const role = await getOrCreateVerifiedRole(interaction.guild);
@@ -149,13 +160,27 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
     discordUsername,
     iqbrokerId: accountId,
     email,
+    uniqueCode,
   });
 
-  await logVerification(interaction, accountId, email, false);
+  await logVerification(interaction, accountId, email, uniqueCode, false);
+
+  // Send unique code to user's DMs
+  try {
+    await interaction.user.send(
+      `**IQbroker Verification Successful!**\n\n` +
+      `Here is your unique verification code — keep this safe:\n\n` +
+      `\`\`\`${uniqueCode}\`\`\`\n` +
+      `This code is tied to your IQbroker account and cannot be reused by anyone else.`,
+    );
+  } catch {
+    logger.warn({ discordUserId }, "Could not DM user — DMs may be disabled");
+  }
 
   logger.info({ discordUserId, accountId }, "User verified successfully");
   await interaction.editReply(
-    `You have been successfully verified! The **${VERIFIED_ROLE_NAME}** role has been assigned to you.`,
+    `You have been successfully verified! The **${VERIFIED_ROLE_NAME}** role has been assigned to you.\n\n` +
+    `Your unique code has been sent to your DMs. If you did not receive it, please enable DMs from server members and contact an admin.`,
   );
 }
 
@@ -176,6 +201,7 @@ async function handleCheckUser(interaction: ChatInputCommandInteraction) {
     `<@${targetUser.id}> is **verified**.\n` +
       `IQbroker ID: \`${verified.iqbrokerId}\`\n` +
       `Email: \`${verified.email}\`\n` +
+      `Unique Code: \`${verified.uniqueCode}\`\n` +
       `Verified at: <t:${Math.floor(verified.verifiedAt.getTime() / 1000)}:F>`,
   );
 }

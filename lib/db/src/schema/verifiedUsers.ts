@@ -8,6 +8,7 @@ export const verifiedUsersTable = pgTable("verified_users", {
   discordUsername: text("discord_username").notNull(),
   iqbrokerId: text("iqbroker_id").notNull().unique(),
   email: text("email").notNull(),
+  uniqueCode: text("unique_code").notNull().unique(),
   verifiedAt: timestamp("verified_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
