@@ -17,6 +17,15 @@ import { db } from "@workspace/db";
 import { verifiedUsersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger";
+import {
+  TICKET_BTN_ID,
+  TICKET_MODAL_ID,
+  handleTicketPanel,
+  handleTicketButton,
+  handleTicketModal,
+  handleCloseTicket,
+  handleCloseTicketCommand,
+} from "./tickets";
 
 const VERIFIED_ROLE_NAME = "Verified";
 
@@ -89,27 +98,28 @@ const commands = [
     .setName("verify")
     .setDescription("Verify your IQbroker account to get the Verified role")
     .addStringOption((opt) =>
-      opt
-        .setName("account_id")
-        .setDescription("Your IQbroker account ID")
-        .setRequired(true),
+      opt.setName("account_id").setDescription("Your IQbroker account ID").setRequired(true),
     )
     .addStringOption((opt) =>
-      opt
-        .setName("email")
-        .setDescription("Your IQbroker registered email")
-        .setRequired(true),
+      opt.setName("email").setDescription("Your IQbroker registered email").setRequired(true),
     ),
+
+  new SlashCommandBuilder()
+    .setName("ticketpanel")
+    .setDescription("[Admin] Post the support ticket panel in this channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+
+  new SlashCommandBuilder()
+    .setName("closeticket")
+    .setDescription("[Admin] Close and delete this ticket channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
 
   new SlashCommandBuilder()
     .setName("checkuser")
     .setDescription("[Admin] Check if a Discord user is verified")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addUserOption((opt) =>
-      opt
-        .setName("user")
-        .setDescription("Discord user to check")
-        .setRequired(true),
+      opt.setName("user").setDescription("Discord user to check").setRequired(true),
     ),
 
   new SlashCommandBuilder()
@@ -117,10 +127,7 @@ const commands = [
     .setDescription("[Admin] Remove verification from a Discord user")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addUserOption((opt) =>
-      opt
-        .setName("user")
-        .setDescription("Discord user to unverify")
-        .setRequired(true),
+      opt.setName("user").setDescription("Discord user to unverify").setRequired(true),
     ),
 ];
 
@@ -150,7 +157,6 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
   }
 
   const uniqueCode = generateUniqueCode();
-
   const member = interaction.member as GuildMember;
   const role = await getOrCreateVerifiedRole(interaction.guild);
   await member.roles.add(role);
@@ -165,13 +171,12 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
 
   await logVerification(interaction, accountId, email, uniqueCode, false);
 
-  // Send unique code to user's DMs
   try {
     await interaction.user.send(
       `**IQbroker Verification Successful!**\n\n` +
-      `Here is your unique verification code — keep this safe:\n\n` +
-      `\`\`\`${uniqueCode}\`\`\`\n` +
-      `This code is tied to your IQbroker account and cannot be reused by anyone else.`,
+        `Here is your unique verification code — keep this safe:\n\n` +
+        `\`\`\`${uniqueCode}\`\`\`\n` +
+        `This code is tied to your IQbroker account and cannot be reused by anyone else.`,
     );
   } catch {
     logger.warn({ discordUserId }, "Could not DM user — DMs may be disabled");
@@ -180,7 +185,7 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
   logger.info({ discordUserId, accountId }, "User verified successfully");
   await interaction.editReply(
     `You have been successfully verified! The **${VERIFIED_ROLE_NAME}** role has been assigned to you.\n\n` +
-    `Your unique code has been sent to your DMs. If you did not receive it, please enable DMs from server members and contact an admin.`,
+      `Your unique code has been sent to your DMs. If you did not receive it, please enable DMs from server members and contact an admin.`,
   );
 }
 
@@ -210,33 +215,22 @@ async function handleUnverify(interaction: ChatInputCommandInteraction) {
   await interaction.deferReply({ ephemeral: true });
 
   const targetUser = interaction.options.getUser("user", true);
-
   const verified = await db.query.verifiedUsersTable.findFirst({
     where: eq(verifiedUsersTable.discordUserId, targetUser.id),
   });
 
   if (!verified) {
-    await interaction.editReply(
-      `<@${targetUser.id}> is not verified, nothing to remove.`,
-    );
+    await interaction.editReply(`<@${targetUser.id}> is not verified, nothing to remove.`);
     return;
   }
 
-  await db
-    .delete(verifiedUsersTable)
-    .where(eq(verifiedUsersTable.discordUserId, targetUser.id));
+  await db.delete(verifiedUsersTable).where(eq(verifiedUsersTable.discordUserId, targetUser.id));
 
   if (interaction.guild) {
-    const member = await interaction.guild.members
-      .fetch(targetUser.id)
-      .catch(() => null);
+    const member = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
     if (member) {
-      const role = interaction.guild.roles.cache.find(
-        (r) => r.name === VERIFIED_ROLE_NAME,
-      );
-      if (role) {
-        await member.roles.remove(role).catch(() => {});
-      }
+      const role = interaction.guild.roles.cache.find((r) => r.name === VERIFIED_ROLE_NAME);
+      if (role) await member.roles.remove(role).catch(() => {});
     }
   }
 
@@ -287,33 +281,63 @@ export async function startBot() {
   });
 
   client.on("interactionCreate", async (interaction) => {
-    if (!interaction.isChatInputCommand()) return;
-
     try {
-      switch (interaction.commandName) {
-        case "verify":
-          await handleVerify(interaction);
-          break;
-        case "checkuser":
-          await handleCheckUser(interaction);
-          break;
-        case "unverify":
-          await handleUnverify(interaction);
-          break;
+      // Slash commands
+      if (interaction.isChatInputCommand()) {
+        switch (interaction.commandName) {
+          case "verify":
+            await handleVerify(interaction);
+            break;
+          case "ticketpanel":
+            await handleTicketPanel(interaction);
+            break;
+          case "closeticket":
+            await handleCloseTicketCommand(interaction);
+            break;
+          case "checkuser":
+            await handleCheckUser(interaction);
+            break;
+          case "unverify":
+            await handleUnverify(interaction);
+            break;
+        }
+        return;
+      }
+
+      // Button interactions
+      if (interaction.isButton()) {
+        if (interaction.customId === TICKET_BTN_ID) {
+          await handleTicketButton(interaction);
+          return;
+        }
+        if (interaction.customId.startsWith("close_ticket_")) {
+          const channelId = interaction.customId.replace("close_ticket_", "");
+          await handleCloseTicket(interaction, channelId);
+          return;
+        }
+      }
+
+      // Modal submissions
+      if (interaction.isModalSubmit()) {
+        if (interaction.customId === TICKET_MODAL_ID) {
+          await handleTicketModal(interaction);
+          return;
+        }
       }
     } catch (err) {
-      logger.error(
-        { err, command: interaction.commandName },
-        "Error handling Discord command",
-      );
-      const reply = {
-        content: "An error occurred while processing your request.",
-        ephemeral: true,
-      };
-      if (interaction.deferred || interaction.replied) {
-        await interaction.editReply(reply).catch(() => {});
-      } else {
-        await interaction.reply(reply).catch(() => {});
+      logger.error({ err }, "Error handling interaction");
+      const reply = { content: "An error occurred. Please try again.", ephemeral: true };
+      try {
+        if (
+          (interaction.isCommand() || interaction.isButton() || interaction.isModalSubmit()) &&
+          (interaction.deferred || interaction.replied)
+        ) {
+          await (interaction as ChatInputCommandInteraction).editReply(reply);
+        } else if (interaction.isRepliable()) {
+          await interaction.reply(reply);
+        }
+      } catch {
+        // ignore
       }
     }
   });

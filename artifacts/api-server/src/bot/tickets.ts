@@ -1,0 +1,339 @@
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelType,
+  EmbedBuilder,
+  ModalBuilder,
+  PermissionFlagsBits,
+  TextInputBuilder,
+  TextInputStyle,
+  WebhookClient,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type Guild,
+  type ModalSubmitInteraction,
+  type TextChannel,
+} from "discord.js";
+import { randomBytes } from "node:crypto";
+import { db } from "@workspace/db";
+import { ticketsTable } from "@workspace/db";
+import { eq, and } from "drizzle-orm";
+import { logger } from "../lib/logger";
+
+export const TICKET_BTN_ID = "create_ticket_btn";
+export const TICKET_MODAL_ID = "ticket_modal";
+
+function generateTicketId(): string {
+  return randomBytes(3).toString("hex").toUpperCase();
+}
+
+function getWebhookClient(): WebhookClient | null {
+  const url = process.env["DISCORD_LOG_WEBHOOK"];
+  if (!url) return null;
+  return new WebhookClient({ url });
+}
+
+// ─── Panel ────────────────────────────────────────────────────────────────────
+
+export async function handleTicketPanel(interaction: ChatInputCommandInteraction) {
+  await interaction.deferReply({ ephemeral: true });
+
+  if (!interaction.guild) {
+    await interaction.editReply("This command can only be used in a server.");
+    return;
+  }
+
+  const embed = new EmbedBuilder()
+    .setTitle("🎫  IQbroker Support")
+    .setDescription(
+      "Need help with your IQbroker account? Click the button below to open a support ticket.\n\n" +
+      "⚠️  **Do not share your passwords or other sensitive information.**\n\n" +
+      "A private channel will be created for your ticket where our team will assist you.",
+    )
+    .setColor(0x5865f2)
+    .setFooter({ text: "IQbroker Support System" })
+    .setTimestamp();
+
+  const button = new ButtonBuilder()
+    .setCustomId(TICKET_BTN_ID)
+    .setLabel("Create Support Ticket")
+    .setStyle(ButtonStyle.Primary)
+    .setEmoji("🎫");
+
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(button);
+
+  await interaction.channel?.send({ embeds: [embed], components: [row] });
+  await interaction.editReply("Support panel posted!");
+}
+
+// ─── Button → Modal ───────────────────────────────────────────────────────────
+
+export async function handleTicketButton(interaction: ButtonInteraction) {
+  const modal = new ModalBuilder()
+    .setCustomId(TICKET_MODAL_ID)
+    .setTitle("Create Support Ticket");
+
+  const emailInput = new TextInputBuilder()
+    .setCustomId("ticket_email")
+    .setLabel("IQbroker Registered Email")
+    .setPlaceholder("example@email.com")
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true);
+
+  const accountInput = new TextInputBuilder()
+    .setCustomId("ticket_account")
+    .setLabel("Account Number (if applicable)")
+    .setPlaceholder("123456789")
+    .setStyle(TextInputStyle.Short)
+    .setRequired(false);
+
+  const subjectInput = new TextInputBuilder()
+    .setCustomId("ticket_subject")
+    .setLabel("Subject")
+    .setPlaceholder("Short summary of your issue")
+    .setStyle(TextInputStyle.Short)
+    .setMaxLength(100)
+    .setRequired(true);
+
+  const descriptionInput = new TextInputBuilder()
+    .setCustomId("ticket_description")
+    .setLabel("Description")
+    .setPlaceholder("Describe your question or issue in detail...")
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true);
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(emailInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(accountInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(subjectInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(descriptionInput),
+  );
+
+  await interaction.showModal(modal);
+}
+
+// ─── Modal Submit ─────────────────────────────────────────────────────────────
+
+export async function handleTicketModal(interaction: ModalSubmitInteraction) {
+  await interaction.deferReply({ ephemeral: true });
+
+  if (!interaction.guild) {
+    await interaction.editReply("This command can only be used in a server.");
+    return;
+  }
+
+  const email = interaction.fields.getTextInputValue("ticket_email").trim();
+  const accountNumber = interaction.fields.getTextInputValue("ticket_account").trim() || null;
+  const subject = interaction.fields.getTextInputValue("ticket_subject").trim();
+  const description = interaction.fields.getTextInputValue("ticket_description").trim();
+  const ticketId = generateTicketId();
+  const discordUserId = interaction.user.id;
+  const discordUsername = interaction.user.tag;
+
+  // Check if user already has an open ticket
+  const existing = await db.query.ticketsTable.findFirst({
+    where: and(
+      eq(ticketsTable.discordUserId, discordUserId),
+      eq(ticketsTable.status, "open"),
+    ),
+  });
+
+  if (existing) {
+    await interaction.editReply(
+      `You already have an open ticket: <#${existing.channelId}>. Please use that channel or wait for it to be closed before opening a new one.`,
+    );
+    return;
+  }
+
+  // Create private ticket channel
+  let channel: TextChannel;
+  try {
+    channel = await interaction.guild.channels.create({
+      name: `ticket-${interaction.user.username}-${ticketId.toLowerCase()}`,
+      type: ChannelType.GuildText,
+      permissionOverwrites: [
+        {
+          id: interaction.guild.roles.everyone.id,
+          deny: [PermissionFlagsBits.ViewChannel],
+        },
+        {
+          id: interaction.user.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+          ],
+        },
+      ],
+      topic: `Support ticket for ${discordUsername} | Ticket ID: ${ticketId}`,
+    }) as TextChannel;
+  } catch (err) {
+    logger.error({ err }, "Failed to create ticket channel");
+    await interaction.editReply(
+      "Failed to create your ticket channel. Please make sure the bot has **Manage Channels** permission and try again.",
+    );
+    return;
+  }
+
+  // Save to DB
+  await db.insert(ticketsTable).values({
+    ticketId,
+    discordUserId,
+    discordUsername,
+    channelId: channel.id,
+    email,
+    accountNumber,
+    subject,
+    description,
+  });
+
+  // Build header embed
+  const headerEmbed = new EmbedBuilder()
+    .setTitle(`🎫  Support Ticket — #${ticketId}`)
+    .setColor(0x5865f2)
+    .setDescription(
+      `Welcome, <@${discordUserId}>! Our team will be with you shortly.\n\n` +
+      `⚠️  **Do not share your passwords or other sensitive information in this channel.**`,
+    )
+    .addFields(
+      { name: "IQbroker Email", value: `||${email}||`, inline: true },
+      {
+        name: "Account Number",
+        value: accountNumber ? `||${accountNumber}||` : "N/A",
+        inline: true,
+      },
+      { name: "Subject", value: subject, inline: false },
+      { name: "Description", value: description, inline: false },
+    )
+    .setThumbnail(interaction.user.displayAvatarURL({ size: 128 }))
+    .setFooter({ text: `Opened by ${discordUsername}  •  Ticket ID: ${ticketId}` })
+    .setTimestamp();
+
+  const closeButton = new ButtonBuilder()
+    .setCustomId(`close_ticket_${channel.id}`)
+    .setLabel("Close Ticket")
+    .setStyle(ButtonStyle.Danger)
+    .setEmoji("🔒");
+
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(closeButton);
+
+  await channel.send({ embeds: [headerEmbed], components: [row] });
+
+  // Log to webhook
+  const webhook = getWebhookClient();
+  if (webhook) {
+    const logEmbed = new EmbedBuilder()
+      .setTitle("🎫  New Support Ticket")
+      .setColor(0x5865f2)
+      .setThumbnail(interaction.user.displayAvatarURL({ size: 128 }))
+      .addFields(
+        { name: "Ticket ID", value: ticketId, inline: true },
+        { name: "Channel", value: `<#${channel.id}>`, inline: true },
+        { name: "Discord User", value: `<@${discordUserId}> (${discordUsername})`, inline: false },
+        { name: "IQbroker Email", value: `||${email}||`, inline: true },
+        { name: "Account Number", value: accountNumber ? `||${accountNumber}||` : "N/A", inline: true },
+        { name: "Subject", value: subject, inline: false },
+        { name: "Description", value: description, inline: false },
+      )
+      .setFooter({ text: "IQbroker Ticket System" })
+      .setTimestamp();
+
+    await webhook.send({ embeds: [logEmbed] });
+    webhook.destroy();
+  }
+
+  logger.info({ discordUserId, ticketId, channelId: channel.id }, "Ticket created");
+  await interaction.editReply(
+    `Your support ticket has been created! Head to <#${channel.id}> and we'll assist you shortly.`,
+  );
+}
+
+// ─── Close Ticket (button inside ticket channel) ──────────────────────────────
+
+export async function handleCloseTicket(
+  interaction: ButtonInteraction,
+  channelId: string,
+) {
+  await interaction.deferReply({ ephemeral: true });
+
+  const ticket = await db.query.ticketsTable.findFirst({
+    where: eq(ticketsTable.channelId, channelId),
+  });
+
+  if (!ticket) {
+    await interaction.editReply("Could not find this ticket in the database.");
+    return;
+  }
+
+  await db
+    .update(ticketsTable)
+    .set({ status: "closed" })
+    .where(eq(ticketsTable.channelId, channelId));
+
+  const closedEmbed = new EmbedBuilder()
+    .setTitle("🔒  Ticket Closed")
+    .setDescription(
+      `This ticket has been closed by <@${interaction.user.id}>.\n` +
+      `The channel will be deleted in 5 seconds.`,
+    )
+    .setColor(0xed4245)
+    .setTimestamp();
+
+  await interaction.channel?.send({ embeds: [closedEmbed] });
+  await interaction.editReply("Ticket closed.");
+
+  logger.info({ ticketId: ticket.ticketId, closedBy: interaction.user.id }, "Ticket closed");
+
+  setTimeout(async () => {
+    await interaction.channel?.delete().catch(() => {});
+  }, 5000);
+}
+
+// ─── Admin close command ──────────────────────────────────────────────────────
+
+export async function handleCloseTicketCommand(
+  interaction: ChatInputCommandInteraction,
+) {
+  await interaction.deferReply({ ephemeral: true });
+
+  if (!interaction.channel) {
+    await interaction.editReply("Run this inside a ticket channel.");
+    return;
+  }
+
+  const ticket = await db.query.ticketsTable.findFirst({
+    where: eq(ticketsTable.channelId, interaction.channelId),
+  });
+
+  if (!ticket) {
+    await interaction.editReply("This channel is not a ticket channel.");
+    return;
+  }
+
+  await db
+    .update(ticketsTable)
+    .set({ status: "closed" })
+    .where(eq(ticketsTable.channelId, interaction.channelId));
+
+  const closedEmbed = new EmbedBuilder()
+    .setTitle("🔒  Ticket Closed")
+    .setDescription(
+      `This ticket has been closed by <@${interaction.user.id}>.\n` +
+      `The channel will be deleted in 5 seconds.`,
+    )
+    .setColor(0xed4245)
+    .setTimestamp();
+
+  await interaction.channel.send({ embeds: [closedEmbed] });
+  await interaction.editReply("Ticket closed.");
+
+  logger.info(
+    { ticketId: ticket.ticketId, closedBy: interaction.user.id },
+    "Ticket closed via command",
+  );
+
+  setTimeout(async () => {
+    await interaction.channel?.delete().catch(() => {});
+  }, 5000);
+}
