@@ -26,6 +26,14 @@ import {
   handleCloseTicket,
   handleCloseTicketCommand,
 } from "./tickets";
+import {
+  SAY_MODAL_ID,
+  EMBED_MODAL_ID,
+  handleSayCommand,
+  handleSayModal,
+  handleEmbedCommand,
+  handleEmbedModal,
+} from "./announce";
 
 const VERIFIED_ROLE_NAME = "Verified";
 
@@ -103,6 +111,16 @@ const commands = [
     .addStringOption((opt) =>
       opt.setName("email").setDescription("Your IQbroker registered email").setRequired(true),
     ),
+
+  new SlashCommandBuilder()
+    .setName("say")
+    .setDescription("[Admin] Send a plain message as the bot in this channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+
+  new SlashCommandBuilder()
+    .setName("embed")
+    .setDescription("[Admin] Send an embed message as the bot in this channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
 
   new SlashCommandBuilder()
     .setName("ticketpanel")
@@ -290,6 +308,12 @@ export async function startBot() {
           case "verify":
             await handleVerify(interaction);
             break;
+          case "say":
+            await handleSayCommand(interaction);
+            break;
+          case "embed":
+            await handleEmbedCommand(interaction);
+            break;
           case "ticketpanel":
             await handleTicketPanel(interaction);
             break;
@@ -323,6 +347,14 @@ export async function startBot() {
       if (interaction.isModalSubmit()) {
         if (interaction.customId === TICKET_MODAL_ID) {
           await handleTicketModal(interaction);
+          return;
+        }
+        if (interaction.customId === SAY_MODAL_ID) {
+          await handleSayModal(interaction);
+          return;
+        }
+        if (interaction.customId === EMBED_MODAL_ID) {
+          await handleEmbedModal(interaction);
           return;
         }
       }
