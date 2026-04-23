@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   EmbedBuilder,
   ModalBuilder,
   TextInputBuilder,
@@ -150,10 +151,17 @@ interface DiscohookEmbed {
   timestamp?: string;
 }
 
+interface DiscohookAttachment {
+  id?: string | number;
+  filename?: string;
+  url?: string;
+}
+
 interface DiscohookMessage {
   data: {
     content?: string | null;
     embeds?: DiscohookEmbed[];
+    attachments?: DiscohookAttachment[];
   };
 }
 
@@ -270,13 +278,30 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
 
     logger.info({ content, embedCount: embeds.length }, "Discohook message data");
 
+    // Build Discord attachments from Discohook attachment URLs
+    const files: AttachmentBuilder[] = [];
+    for (const att of msg.data.attachments ?? []) {
+      if (!att.url) continue;
+      try {
+        const imgRes = await fetch(att.url);
+        if (imgRes.ok) {
+          const buffer = Buffer.from(await imgRes.arrayBuffer());
+          const name = att.filename ?? att.url.split("/").pop() ?? "image.png";
+          files.push(new AttachmentBuilder(buffer, { name }));
+        }
+      } catch (err) {
+        logger.warn({ err, url: att.url }, "Could not fetch Discohook attachment");
+      }
+    }
+
     try {
-      const sendPayload: { content?: string; embeds?: EmbedBuilder[] } = {};
+      const sendPayload: { content?: string; embeds?: EmbedBuilder[]; files?: AttachmentBuilder[] } = {};
       if (content) sendPayload.content = content;
       if (embeds.length > 0) sendPayload.embeds = embeds;
+      if (files.length > 0) sendPayload.files = files;
 
-      if (!sendPayload.content && !sendPayload.embeds) {
-        logger.warn("Skipping empty Discohook message (no content or embeds)");
+      if (!sendPayload.content && !sendPayload.embeds && !sendPayload.files) {
+        logger.warn("Skipping empty Discohook message (no content, embeds, or attachments)");
         continue;
       }
 
