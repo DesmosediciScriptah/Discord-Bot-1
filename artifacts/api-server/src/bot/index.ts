@@ -5,17 +5,16 @@ import {
   Routes,
   SlashCommandBuilder,
   PermissionFlagsBits,
+  WebhookClient,
+  EmbedBuilder,
   type ChatInputCommandInteraction,
   type GuildMember,
   type Role,
   type Guild,
 } from "discord.js";
 import { db } from "@workspace/db";
-import {
-  approvedAccountsTable,
-  verifiedUsersTable,
-} from "@workspace/db";
-import { eq, and } from "drizzle-orm";
+import { verifiedUsersTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger";
 
 const VERIFIED_ROLE_NAME = "Verified";
@@ -33,6 +32,49 @@ async function getOrCreateVerifiedRole(guild: Guild): Promise<Role> {
   return role;
 }
 
+function getWebhookClient(): WebhookClient | null {
+  const url = process.env["DISCORD_LOG_WEBHOOK"];
+  if (!url) return null;
+  return new WebhookClient({ url });
+}
+
+async function logVerification(
+  interaction: ChatInputCommandInteraction,
+  iqbrokerId: string,
+  email: string,
+  alreadyVerified: boolean,
+) {
+  const webhook = getWebhookClient();
+  if (!webhook) {
+    logger.warn("DISCORD_LOG_WEBHOOK not set, skipping log");
+    return;
+  }
+
+  const color = alreadyVerified ? 0xffa500 : 0x57f287;
+  const title = alreadyVerified
+    ? "⚠️ Duplicate Verification Attempt"
+    : "✅ New Verification";
+
+  const embed = new EmbedBuilder()
+    .setTitle(title)
+    .setColor(color)
+    .setThumbnail(
+      interaction.user.displayAvatarURL({ size: 128 }),
+    )
+    .addFields(
+      { name: "Discord User", value: `<@${interaction.user.id}> (${interaction.user.tag})`, inline: false },
+      { name: "Discord ID", value: interaction.user.id, inline: true },
+      { name: "Server", value: interaction.guild?.name ?? "Unknown", inline: true },
+      { name: "IQbroker Account ID", value: iqbrokerId, inline: true },
+      { name: "Email", value: email, inline: true },
+    )
+    .setFooter({ text: "IQbroker Verification System" })
+    .setTimestamp();
+
+  await webhook.send({ embeds: [embed] });
+  webhook.destroy();
+}
+
 const commands = [
   new SlashCommandBuilder()
     .setName("verify")
@@ -47,34 +89,6 @@ const commands = [
       opt
         .setName("email")
         .setDescription("Your IQbroker registered email")
-        .setRequired(true),
-    ),
-
-  new SlashCommandBuilder()
-    .setName("addaccount")
-    .setDescription("[Admin] Add an approved IQbroker account")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addStringOption((opt) =>
-      opt
-        .setName("account_id")
-        .setDescription("IQbroker account ID")
-        .setRequired(true),
-    )
-    .addStringOption((opt) =>
-      opt
-        .setName("email")
-        .setDescription("IQbroker registered email")
-        .setRequired(true),
-    ),
-
-  new SlashCommandBuilder()
-    .setName("removeaccount")
-    .setDescription("[Admin] Remove an approved IQbroker account")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addStringOption((opt) =>
-      opt
-        .setName("account_id")
-        .setDescription("IQbroker account ID to remove")
         .setRequired(true),
     ),
 
@@ -110,10 +124,7 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
   }
 
   const accountId = interaction.options.getString("account_id", true).trim();
-  const email = interaction.options
-    .getString("email", true)
-    .trim()
-    .toLowerCase();
+  const email = interaction.options.getString("email", true).trim().toLowerCase();
   const discordUserId = interaction.user.id;
   const discordUsername = interaction.user.tag;
 
@@ -122,33 +133,9 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
   });
 
   if (existing) {
+    await logVerification(interaction, accountId, email, true);
     await interaction.editReply(
-      "You are already verified! If you have an issue, contact an admin.",
-    );
-    return;
-  }
-
-  const approved = await db.query.approvedAccountsTable.findFirst({
-    where: and(
-      eq(approvedAccountsTable.iqbrokerId, accountId),
-      eq(approvedAccountsTable.email, email),
-    ),
-  });
-
-  if (!approved) {
-    await interaction.editReply(
-      "No matching IQbroker account found. Please double-check your account ID and email, or contact an admin if you need help.",
-    );
-    return;
-  }
-
-  const accountUsed = await db.query.verifiedUsersTable.findFirst({
-    where: eq(verifiedUsersTable.iqbrokerId, accountId),
-  });
-
-  if (accountUsed) {
-    await interaction.editReply(
-      "This IQbroker account has already been used for verification. Contact an admin if you believe this is an error.",
+      "You have already been verified! If you have an issue, please contact an admin.",
     );
     return;
   }
@@ -164,66 +151,11 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
     email,
   });
 
+  await logVerification(interaction, accountId, email, false);
+
   logger.info({ discordUserId, accountId }, "User verified successfully");
   await interaction.editReply(
-    `You have been successfully verified as an IQbroker member! The **${VERIFIED_ROLE_NAME}** role has been assigned to you.`,
-  );
-}
-
-async function handleAddAccount(interaction: ChatInputCommandInteraction) {
-  await interaction.deferReply({ ephemeral: true });
-
-  const accountId = interaction.options.getString("account_id", true).trim();
-  const email = interaction.options
-    .getString("email", true)
-    .trim()
-    .toLowerCase();
-
-  const existing = await db.query.approvedAccountsTable.findFirst({
-    where: eq(approvedAccountsTable.iqbrokerId, accountId),
-  });
-
-  if (existing) {
-    await interaction.editReply(
-      `Account ID \`${accountId}\` already exists in the approved list.`,
-    );
-    return;
-  }
-
-  await db.insert(approvedAccountsTable).values({
-    iqbrokerId: accountId,
-    email,
-    addedByDiscordId: interaction.user.id,
-  });
-
-  logger.info(
-    { accountId, addedBy: interaction.user.id },
-    "Approved account added",
-  );
-  await interaction.editReply(
-    `Account \`${accountId}\` (${email}) has been added to the approved list. Users can now verify with these credentials.`,
-  );
-}
-
-async function handleRemoveAccount(interaction: ChatInputCommandInteraction) {
-  await interaction.deferReply({ ephemeral: true });
-
-  const accountId = interaction.options.getString("account_id", true).trim();
-
-  const result = await db
-    .delete(approvedAccountsTable)
-    .where(eq(approvedAccountsTable.iqbrokerId, accountId));
-
-  if (result.rowCount === 0) {
-    await interaction.editReply(
-      `Account ID \`${accountId}\` was not found in the approved list.`,
-    );
-    return;
-  }
-
-  logger.info({ accountId }, "Approved account removed");
-  await interaction.editReply(
-    `Account \`${accountId}\` has been removed from the approved list.`,
+    `You have been successfully verified! The **${VERIFIED_ROLE_NAME}** role has been assigned to you.`,
   );
 }
 
@@ -236,9 +168,7 @@ async function handleCheckUser(interaction: ChatInputCommandInteraction) {
   });
 
   if (!verified) {
-    await interaction.editReply(
-      `<@${targetUser.id}> is **not verified**.`,
-    );
+    await interaction.editReply(`<@${targetUser.id}> is **not verified**.`);
     return;
   }
 
@@ -337,12 +267,6 @@ export async function startBot() {
       switch (interaction.commandName) {
         case "verify":
           await handleVerify(interaction);
-          break;
-        case "addaccount":
-          await handleAddAccount(interaction);
-          break;
-        case "removeaccount":
-          await handleRemoveAccount(interaction);
           break;
         case "checkuser":
           await handleCheckUser(interaction);
