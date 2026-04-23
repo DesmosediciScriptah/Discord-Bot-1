@@ -21,7 +21,7 @@ import { logger } from "../lib/logger";
 const VERIFIED_ROLE_NAME = "Verified";
 
 function generateUniqueCode(): string {
-  return "IQB-" + randomBytes(4).toString("hex").toUpperCase();
+  return randomBytes(6).toString("hex").toUpperCase();
 }
 
 async function getOrCreateVerifiedRole(guild: Guild): Promise<Role> {
