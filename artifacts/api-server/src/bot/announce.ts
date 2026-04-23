@@ -161,7 +161,7 @@ interface DiscohookPayload {
   messages: DiscohookMessage[];
 }
 
-function decodeDiscohookUrl(url: string): DiscohookPayload | null {
+function decodeDiscohookDataUrl(url: string): DiscohookPayload | null {
   try {
     const parsed = new URL(url);
     const data = parsed.searchParams.get("data");
@@ -171,6 +171,35 @@ function decodeDiscohookUrl(url: string): DiscohookPayload | null {
   } catch {
     return null;
   }
+}
+
+async function fetchDiscohookShareUrl(url: string): Promise<DiscohookPayload | null> {
+  try {
+    const parsed = new URL(url);
+    const shareId = parsed.searchParams.get("share");
+    if (!shareId) return null;
+
+    const res = await fetch(`https://discohook.app/api/v1/share/${shareId}`);
+    if (!res.ok) return null;
+
+    const json = (await res.json()) as {
+      data: { messages: Array<{ data: DiscohookMessage["data"] }> };
+    };
+
+    return {
+      messages: json.data.messages.map((m) => ({ data: m.data })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDiscohookUrl(url: string): Promise<DiscohookPayload | null> {
+  const parsed = new URL(url);
+  if (parsed.searchParams.has("share")) {
+    return fetchDiscohookShareUrl(url);
+  }
+  return decodeDiscohookDataUrl(url);
 }
 
 function buildEmbeds(raw: DiscohookEmbed[]): EmbedBuilder[] {
@@ -224,11 +253,11 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
     return;
   }
 
-  const payload = decodeDiscohookUrl(url);
+  const payload = await resolveDiscohookUrl(url);
 
   if (!payload || !payload.messages?.length) {
     await interaction.editReply(
-      "Could not read that Discohook URL. Make sure you're copying the full share URL from Discohook (it should contain `?data=` in it).",
+      "Could not read that Discohook URL. Make sure you're copying the full share URL from Discohook (e.g. `https://discohook.app/?share=xxxxxx` or `https://discohook.app/?data=...`).",
     );
     return;
   }
