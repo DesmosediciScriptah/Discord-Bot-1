@@ -264,18 +264,36 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
 
   let sent = 0;
   for (const msg of payload.messages) {
-    const content = msg.data.content ?? undefined;
+    const rawContent = msg.data.content;
+    const content = typeof rawContent === "string" && rawContent.trim() ? rawContent.trim() : undefined;
     const embeds = buildEmbeds(msg.data.embeds ?? []);
 
-    if (!content && embeds.length === 0) continue;
+    logger.info({ content, embedCount: embeds.length }, "Discohook message data");
 
-    await channel.send({
-      content: content || undefined,
-      embeds,
-    });
-    sent++;
+    try {
+      const sendPayload: { content?: string; embeds?: EmbedBuilder[] } = {};
+      if (content) sendPayload.content = content;
+      if (embeds.length > 0) sendPayload.embeds = embeds;
+
+      if (!sendPayload.content && !sendPayload.embeds) {
+        logger.warn("Skipping empty Discohook message (no content or embeds)");
+        continue;
+      }
+
+      await channel.send(sendPayload);
+      sent++;
+    } catch (err) {
+      logger.error({ err }, "Failed to send Discohook message part");
+    }
+  }
+
+  if (sent === 0) {
+    await interaction.editReply(
+      "Nothing was sent — the Discohook share appears to have no content or embeds. Make sure you've added text or an embed in Discohook before sharing.",
+    );
+    return;
   }
 
   logger.info({ userId: interaction.user.id, channelId: channel.id, sent }, "Bot sent Discohook message");
-  await interaction.editReply(`Done! Sent ${sent} message${sent !== 1 ? "s" : ""} from the Discohook URL.`);
+  await interaction.editReply(`Done! Sent ${sent} message${sent !== 1 ? "s" : ""}.`);
 }
