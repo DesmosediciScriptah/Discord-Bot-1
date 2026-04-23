@@ -153,9 +153,12 @@ export async function handleTicketModal(interaction: ModalSubmitInteraction) {
   // Create private ticket channel
   let channel: TextChannel;
   try {
+    const categoryId = process.env["TICKET_CATEGORY_ID"] ?? undefined;
+
     channel = await interaction.guild.channels.create({
       name: `ticket-${interaction.user.username}-${ticketId.toLowerCase()}`,
       type: ChannelType.GuildText,
+      parent: categoryId,
       permissionOverwrites: [
         {
           id: interaction.guild.roles.everyone.id,
