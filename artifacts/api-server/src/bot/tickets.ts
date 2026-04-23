@@ -56,7 +56,7 @@ export async function handleTicketPanel(interaction: ChatInputCommandInteraction
       "Official staff will never DM you first asking for funds or account access. Stay sharp.",
     )
     .setColor(0x5865f2)
-    .setFooter({ text: "SmartFinance Trading Support System" })
+    .setFooter({ text: "SmartFinance Support System" })
     .setTimestamp();
 
   const button = new ButtonBuilder()
