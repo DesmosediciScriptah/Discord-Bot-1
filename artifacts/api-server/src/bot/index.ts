@@ -29,10 +29,13 @@ import {
 import {
   SAY_MODAL_ID,
   EMBED_MODAL_ID,
+  DISCOHOOK_MODAL_ID,
   handleSayCommand,
   handleSayModal,
   handleEmbedCommand,
   handleEmbedModal,
+  handleDiscohookCommand,
+  handleDiscohookModal,
 } from "./announce";
 
 const VERIFIED_ROLE_NAME = "Verified";
@@ -120,6 +123,11 @@ const commands = [
   new SlashCommandBuilder()
     .setName("embed")
     .setDescription("[Admin] Send an embed message as the bot in this channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+
+  new SlashCommandBuilder()
+    .setName("discohook")
+    .setDescription("[Admin] Send a message using a Discohook share URL")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
 
   new SlashCommandBuilder()
@@ -314,6 +322,9 @@ export async function startBot() {
           case "embed":
             await handleEmbedCommand(interaction);
             break;
+          case "discohook":
+            await handleDiscohookCommand(interaction);
+            break;
           case "ticketpanel":
             await handleTicketPanel(interaction);
             break;
@@ -355,6 +366,10 @@ export async function startBot() {
         }
         if (interaction.customId === EMBED_MODAL_ID) {
           await handleEmbedModal(interaction);
+          return;
+        }
+        if (interaction.customId === DISCOHOOK_MODAL_ID) {
+          await handleDiscohookModal(interaction);
           return;
         }
       }

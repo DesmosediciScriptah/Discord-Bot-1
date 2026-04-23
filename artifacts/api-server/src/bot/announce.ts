@@ -4,7 +4,6 @@ import {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
-  type ButtonInteraction,
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
   type TextChannel,
@@ -13,6 +12,7 @@ import { logger } from "../lib/logger";
 
 export const SAY_MODAL_ID = "say_modal";
 export const EMBED_MODAL_ID = "embed_modal";
+export const DISCOHOOK_MODAL_ID = "discohook_modal";
 
 // ─── /say ─────────────────────────────────────────────────────────────────────
 
@@ -40,7 +40,6 @@ export async function handleSayModal(interaction: ModalSubmitInteraction) {
   await interaction.deferReply({ ephemeral: true });
 
   const message = interaction.fields.getTextInputValue("say_message").trim();
-
   const channel = interaction.channel as TextChannel | null;
   if (!channel) {
     await interaction.editReply("Could not find the channel to send in.");
@@ -128,4 +127,126 @@ export async function handleEmbedModal(interaction: ModalSubmitInteraction) {
   await channel.send({ embeds: [embed] });
   logger.info({ userId: interaction.user.id, channelId: channel.id }, "Bot sent embed message");
   await interaction.editReply("Embed sent!");
+}
+
+// ─── /discohook ───────────────────────────────────────────────────────────────
+
+interface DiscohookField {
+  name: string;
+  value: string;
+  inline?: boolean;
+}
+
+interface DiscohookEmbed {
+  title?: string;
+  description?: string;
+  color?: number;
+  url?: string;
+  footer?: { text: string; icon_url?: string };
+  author?: { name: string; url?: string; icon_url?: string };
+  image?: { url: string };
+  thumbnail?: { url: string };
+  fields?: DiscohookField[];
+  timestamp?: string;
+}
+
+interface DiscohookMessage {
+  data: {
+    content?: string | null;
+    embeds?: DiscohookEmbed[];
+  };
+}
+
+interface DiscohookPayload {
+  messages: DiscohookMessage[];
+}
+
+function decodeDiscohookUrl(url: string): DiscohookPayload | null {
+  try {
+    const parsed = new URL(url);
+    const data = parsed.searchParams.get("data");
+    if (!data) return null;
+    const json = Buffer.from(data, "base64").toString("utf-8");
+    return JSON.parse(json) as DiscohookPayload;
+  } catch {
+    return null;
+  }
+}
+
+function buildEmbeds(raw: DiscohookEmbed[]): EmbedBuilder[] {
+  return raw.map((e) => {
+    const embed = new EmbedBuilder();
+    if (e.title) embed.setTitle(e.title);
+    if (e.description) embed.setDescription(e.description);
+    if (e.color != null) embed.setColor(e.color);
+    if (e.url) embed.setURL(e.url);
+    if (e.footer) embed.setFooter({ text: e.footer.text, iconURL: e.footer.icon_url });
+    if (e.author) embed.setAuthor({ name: e.author.name, url: e.author.url, iconURL: e.author.icon_url });
+    if (e.image?.url) embed.setImage(e.image.url);
+    if (e.thumbnail?.url) embed.setThumbnail(e.thumbnail.url);
+    if (e.timestamp) embed.setTimestamp(new Date(e.timestamp));
+    if (e.fields?.length) {
+      embed.addFields(
+        e.fields.map((f) => ({ name: f.name, value: f.value, inline: f.inline ?? false })),
+      );
+    }
+    return embed;
+  });
+}
+
+export async function handleDiscohookCommand(interaction: ChatInputCommandInteraction) {
+  const modal = new ModalBuilder()
+    .setCustomId(DISCOHOOK_MODAL_ID)
+    .setTitle("Send via Discohook URL");
+
+  const urlInput = new TextInputBuilder()
+    .setCustomId("discohook_url")
+    .setLabel("Discohook Share URL")
+    .setPlaceholder("https://discohook.app/?data=...")
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true);
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(urlInput),
+  );
+
+  await interaction.showModal(modal);
+}
+
+export async function handleDiscohookModal(interaction: ModalSubmitInteraction) {
+  await interaction.deferReply({ ephemeral: true });
+
+  const url = interaction.fields.getTextInputValue("discohook_url").trim();
+  const channel = interaction.channel as TextChannel | null;
+
+  if (!channel) {
+    await interaction.editReply("Could not find the channel to send in.");
+    return;
+  }
+
+  const payload = decodeDiscohookUrl(url);
+
+  if (!payload || !payload.messages?.length) {
+    await interaction.editReply(
+      "Could not read that Discohook URL. Make sure you're copying the full share URL from Discohook (it should contain `?data=` in it).",
+    );
+    return;
+  }
+
+  let sent = 0;
+  for (const msg of payload.messages) {
+    const content = msg.data.content ?? undefined;
+    const embeds = buildEmbeds(msg.data.embeds ?? []);
+
+    if (!content && embeds.length === 0) continue;
+
+    await channel.send({
+      content: content || undefined,
+      embeds,
+    });
+    sent++;
+  }
+
+  logger.info({ userId: interaction.user.id, channelId: channel.id, sent }, "Bot sent Discohook message");
+  await interaction.editReply(`Done! Sent ${sent} message${sent !== 1 ? "s" : ""} from the Discohook URL.`);
 }
