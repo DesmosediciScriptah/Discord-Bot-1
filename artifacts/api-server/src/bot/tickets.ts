@@ -45,14 +45,18 @@ export async function handleTicketPanel(interaction: ChatInputCommandInteraction
   }
 
   const embed = new EmbedBuilder()
-    .setTitle("🎫  IQbroker Support")
+    .setTitle("⚡ SmartFinance Trading Support")
     .setDescription(
-      "Need help with your IQbroker account? Click the button below to open a support ticket.\n\n" +
-      "⚠️  **Do not share your passwords or other sensitive information.**\n\n" +
-      "A private channel will be created for your ticket where our team will assist you.",
+      "Need help with your SFX Trading account or platform tools? Click the button below to open a support ticket and connect with our team.\n\n" +
+      "**Ticket Guidelines**\n" +
+      "- ⚠️ **Protect your account**: Never share your SFX login credentials, recovery phrases, or passwords.\n\n" +
+      "- 📊 **Be Specific**: Include screenshots or trade IDs (if applicable) to help us resolve your issue faster.\n\n" +
+      "- 🛡️ **Secure Channel**: A private channel will be created exclusively for you and the support staff.\n\n" +
+      "**[IMPORTANT!]**\n" +
+      "Official staff will never DM you first asking for funds or account access. Stay sharp.",
     )
     .setColor(0x5865f2)
-    .setFooter({ text: "IQbroker Support System" })
+    .setFooter({ text: "SmartFinance Trading Support System" })
     .setTimestamp();
 
   const button = new ButtonBuilder()
