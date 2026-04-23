@@ -159,7 +159,9 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
   const uniqueCode = generateUniqueCode();
   const member = interaction.member as GuildMember;
   const role = await getOrCreateVerifiedRole(interaction.guild);
-  await member.roles.add(role);
+  const smartTradesRole = interaction.guild.roles.cache.get("1496721887949094982");
+  const rolesToAdd = smartTradesRole ? [role, smartTradesRole] : [role];
+  await member.roles.add(rolesToAdd);
 
   await db.insert(verifiedUsersTable).values({
     discordUserId,
