@@ -193,7 +193,10 @@ async function fetchDiscohookShareUrl(url: string): Promise<DiscohookPayload | n
     const res = await fetch(`https://discohook.app/api/v1/share/${shareId}`);
     if (!res.ok) return null;
 
-    const json = (await res.json()) as {
+    const rawText = await res.text();
+    logger.info({ shareId, raw: rawText.slice(0, 2000) }, "Discohook share API raw response");
+
+    const json = JSON.parse(rawText) as {
       data: { messages: Array<{ data: DiscohookMessage["data"]; reference?: Record<string, string> }> };
     };
 
