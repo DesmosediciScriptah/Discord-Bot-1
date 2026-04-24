@@ -339,24 +339,37 @@ function resolveAttachmentUrl(url: string, attachmentMap: Map<string, string>): 
 }
 
 export function buildEmbeds(raw: DiscohookEmbed[], attachmentMap: Map<string, string> = new Map()): EmbedBuilder[] {
-  return raw.map((e) => {
+  const results: EmbedBuilder[] = [];
+  for (const e of raw) {
     const embed = new EmbedBuilder();
-    if (e.title) embed.setTitle(e.title);
-    if (e.description) embed.setDescription(e.description);
-    if (e.color != null) embed.setColor(e.color);
-    if (e.url) embed.setURL(e.url);
-    if (e.footer) embed.setFooter({ text: e.footer.text, iconURL: e.footer.icon_url });
-    if (e.author) embed.setAuthor({ name: e.author.name, url: e.author.url, iconURL: e.author.icon_url });
-    if (e.image?.url) embed.setImage(resolveAttachmentUrl(e.image.url, attachmentMap));
-    if (e.thumbnail?.url) embed.setThumbnail(resolveAttachmentUrl(e.thumbnail.url, attachmentMap));
-    if (e.timestamp) embed.setTimestamp(new Date(e.timestamp));
+    let hasContent = false;
+
+    if (e.title) { embed.setTitle(e.title); hasContent = true; }
+    if (e.description) { embed.setDescription(e.description); hasContent = true; }
+    if (e.color != null) { embed.setColor(e.color); hasContent = true; }
+    if (e.url) { embed.setURL(e.url); hasContent = true; }
+    if (e.footer) { embed.setFooter({ text: e.footer.text, iconURL: e.footer.icon_url }); hasContent = true; }
+    if (e.author) { embed.setAuthor({ name: e.author.name, url: e.author.url, iconURL: e.author.icon_url }); hasContent = true; }
+    if (e.timestamp) { embed.setTimestamp(new Date(e.timestamp)); hasContent = true; }
     if (e.fields?.length) {
-      embed.addFields(
-        e.fields.map((f) => ({ name: f.name, value: f.value, inline: f.inline ?? false })),
-      );
+      embed.addFields(e.fields.map((f) => ({ name: f.name, value: f.value, inline: f.inline ?? false })));
+      hasContent = true;
     }
-    return embed;
-  });
+
+    // Only set image/thumbnail if they resolve to a real URL (not unresolved attachment:// refs)
+    if (e.image?.url) {
+      const resolved = resolveAttachmentUrl(e.image.url, attachmentMap);
+      if (!resolved.startsWith("attachment://")) { embed.setImage(resolved); hasContent = true; }
+    }
+    if (e.thumbnail?.url) {
+      const resolved = resolveAttachmentUrl(e.thumbnail.url, attachmentMap);
+      if (!resolved.startsWith("attachment://")) { embed.setThumbnail(resolved); hasContent = true; }
+    }
+
+    // Skip embeds that have no actual content (e.g. image-only embeds with unresolvable local files)
+    if (hasContent) results.push(embed);
+  }
+  return results;
 }
 
 export async function handleDiscohookCommand(interaction: ChatInputCommandInteraction) {
