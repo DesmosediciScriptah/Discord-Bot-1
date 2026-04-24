@@ -9,9 +9,12 @@ import {
   TextInputBuilder,
   TextInputStyle,
   WebhookClient,
+  AttachmentBuilder,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
+  type Collection,
   type Guild,
+  type Message,
   type ModalSubmitInteraction,
   type TextChannel,
 } from "discord.js";
@@ -24,6 +27,8 @@ import { logger } from "../lib/logger";
 export const TICKET_BTN_ID = "create_ticket_btn";
 export const TICKET_MODAL_ID = "ticket_modal";
 
+const TICKET_LOGS_CHANNEL_ID = "1497120037222355005";
+
 function generateTicketId(): string {
   return randomBytes(3).toString("hex").toUpperCase();
 }
@@ -32,6 +37,129 @@ function getWebhookClient(): WebhookClient | null {
   const url = process.env["DISCORD_LOG_WEBHOOK"];
   if (!url) return null;
   return new WebhookClient({ url });
+}
+
+// ─── Transcript ───────────────────────────────────────────────────────────────
+
+async function fetchAllMessages(channel: TextChannel): Promise<Message[]> {
+  const all: Message[] = [];
+  let before: string | undefined = undefined;
+
+  while (true) {
+    const batch: Collection<string, Message> = await channel.messages.fetch({
+      limit: 100,
+      ...(before ? { before } : {}),
+    });
+    if (batch.size === 0) break;
+    all.push(...batch.values());
+    before = batch.last()?.id;
+    if (batch.size < 100) break;
+  }
+
+  return all.reverse(); // oldest first
+}
+
+async function sendTranscript(
+  logsChannel: TextChannel,
+  ticket: { ticketId: string; discordUserId: string; discordUsername: string; subject: string; email: string; accountNumber: string | null; createdAt?: Date },
+  messages: Message[],
+  closedBy: string,
+) {
+  // Build plain text transcript
+  const lines: string[] = [
+    `Ticket Transcript — #${ticket.ticketId}`,
+    `Opened by: ${ticket.discordUsername} (${ticket.discordUserId})`,
+    `Subject: ${ticket.subject}`,
+    `Closed by: ${closedBy}`,
+    `Messages: ${messages.length}`,
+    `${"─".repeat(60)}`,
+    "",
+  ];
+
+  for (const msg of messages) {
+    if (msg.author.bot && msg.embeds.length > 0 && !msg.content) continue; // skip pure embed-only bot messages (header, close notice)
+    const ts = msg.createdAt.toISOString().replace("T", " ").slice(0, 19);
+    const tag = msg.author.tag;
+    const content = msg.content || (msg.embeds.length > 0 ? "[embed]" : "[attachment]");
+    lines.push(`[${ts}] ${tag}: ${content}`);
+    for (const att of msg.attachments.values()) {
+      lines.push(`  📎 ${att.url}`);
+    }
+  }
+
+  const transcriptBuffer = Buffer.from(lines.join("\n"), "utf-8");
+  const attachment = new AttachmentBuilder(transcriptBuffer, {
+    name: `transcript-${ticket.ticketId}.txt`,
+  });
+
+  const summaryEmbed = new EmbedBuilder()
+    .setTitle(`📋 Ticket Transcript — #${ticket.ticketId}`)
+    .setColor(0x5865f2)
+    .addFields(
+      { name: "Opened By", value: `<@${ticket.discordUserId}> (${ticket.discordUsername})`, inline: false },
+      { name: "Subject", value: ticket.subject, inline: true },
+      { name: "IQbroker Email", value: `||${ticket.email}||`, inline: true },
+      { name: "Account Number", value: ticket.accountNumber ? `||${ticket.accountNumber}||` : "N/A", inline: true },
+      { name: "Closed By", value: closedBy, inline: true },
+      { name: "Total Messages", value: String(messages.length), inline: true },
+    )
+    .setFooter({ text: `Ticket ID: ${ticket.ticketId}` })
+    .setTimestamp();
+
+  await logsChannel.send({ embeds: [summaryEmbed], files: [attachment] });
+}
+
+async function closeTicket(
+  channel: TextChannel,
+  ticket: { ticketId: string; discordUserId: string; discordUsername: string; subject: string; email: string; accountNumber: string | null },
+  closedById: string,
+  closedByTag: string,
+) {
+  // Mark closed in DB
+  await db.update(ticketsTable).set({ status: "closed" }).where(eq(ticketsTable.channelId, channel.id));
+
+  // Closed notice
+  const closedEmbed = new EmbedBuilder()
+    .setTitle("🔒  Ticket Closed")
+    .setDescription(
+      `This ticket has been closed by <@${closedById}>.\n` +
+      `Generating transcript and deleting channel shortly...`,
+    )
+    .setColor(0xed4245)
+    .setTimestamp();
+  await channel.send({ embeds: [closedEmbed] });
+
+  // Fetch all messages for transcript
+  let messages: Message[] = [];
+  try {
+    messages = await fetchAllMessages(channel);
+  } catch (err) {
+    logger.error({ err }, "Failed to fetch messages for transcript");
+  }
+
+  // Send transcript to ticket-logs channel
+  try {
+    const logsChannel = await channel.guild.channels.fetch(TICKET_LOGS_CHANNEL_ID).catch(() => null);
+    if (logsChannel && logsChannel.isTextBased()) {
+      await sendTranscript(
+        logsChannel as TextChannel,
+        ticket,
+        messages,
+        `<@${closedById}> (${closedByTag})`,
+      );
+    } else {
+      logger.warn({ channelId: TICKET_LOGS_CHANNEL_ID }, "Ticket-logs channel not found or not a text channel");
+    }
+  } catch (err) {
+    logger.error({ err }, "Failed to send transcript");
+  }
+
+  logger.info({ ticketId: ticket.ticketId, closedBy: closedById }, "Ticket closed, transcript sent");
+
+  // Delete channel after short delay
+  setTimeout(async () => {
+    await channel.delete().catch(() => {});
+  }, 5000);
 }
 
 // ─── Panel ────────────────────────────────────────────────────────────────────
@@ -274,28 +402,14 @@ export async function handleCloseTicket(
     return;
   }
 
-  await db
-    .update(ticketsTable)
-    .set({ status: "closed" })
-    .where(eq(ticketsTable.channelId, channelId));
+  await interaction.editReply("Closing ticket and generating transcript...");
 
-  const closedEmbed = new EmbedBuilder()
-    .setTitle("🔒  Ticket Closed")
-    .setDescription(
-      `This ticket has been closed by <@${interaction.user.id}>.\n` +
-      `The channel will be deleted in 5 seconds.`,
-    )
-    .setColor(0xed4245)
-    .setTimestamp();
-
-  await interaction.channel?.send({ embeds: [closedEmbed] });
-  await interaction.editReply("Ticket closed.");
-
-  logger.info({ ticketId: ticket.ticketId, closedBy: interaction.user.id }, "Ticket closed");
-
-  setTimeout(async () => {
-    await interaction.channel?.delete().catch(() => {});
-  }, 5000);
+  await closeTicket(
+    interaction.channel as TextChannel,
+    ticket,
+    interaction.user.id,
+    interaction.user.tag,
+  );
 }
 
 // ─── Admin close command ──────────────────────────────────────────────────────
@@ -319,29 +433,12 @@ export async function handleCloseTicketCommand(
     return;
   }
 
-  await db
-    .update(ticketsTable)
-    .set({ status: "closed" })
-    .where(eq(ticketsTable.channelId, interaction.channelId));
+  await interaction.editReply("Closing ticket and generating transcript...");
 
-  const closedEmbed = new EmbedBuilder()
-    .setTitle("🔒  Ticket Closed")
-    .setDescription(
-      `This ticket has been closed by <@${interaction.user.id}>.\n` +
-      `The channel will be deleted in 5 seconds.`,
-    )
-    .setColor(0xed4245)
-    .setTimestamp();
-
-  await interaction.channel.send({ embeds: [closedEmbed] });
-  await interaction.editReply("Ticket closed.");
-
-  logger.info(
-    { ticketId: ticket.ticketId, closedBy: interaction.user.id },
-    "Ticket closed via command",
+  await closeTicket(
+    interaction.channel as TextChannel,
+    ticket,
+    interaction.user.id,
+    interaction.user.tag,
   );
-
-  setTimeout(async () => {
-    await interaction.channel?.delete().catch(() => {});
-  }, 5000);
 }
