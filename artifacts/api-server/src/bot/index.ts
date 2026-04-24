@@ -332,7 +332,19 @@ async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
     }
   }
 
-  // Fall back to the default embed if Discohook gave us nothing usable
+  // If no Discohook URL was given but images were attached, use image-only embeds (no text)
+  if (embeds.length === 0 && !content && !discohookUrl) {
+    const image1 = interaction.options.getAttachment("image1");
+    const image2 = interaction.options.getAttachment("image2");
+    const imageUrls = [image1?.url, image2?.url].filter(Boolean) as string[];
+
+    if (imageUrls.length > 0) {
+      embeds = imageUrls.map((url) => new EmbedBuilder().setImage(url));
+      logger.info({ imageCount: embeds.length }, "verifypanel: image-only mode");
+    }
+  }
+
+  // Only use the default text embed if nothing else was provided
   if (embeds.length === 0 && !content) {
     logger.info("verifypanel: using default embed");
     embeds = [
