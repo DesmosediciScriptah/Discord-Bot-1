@@ -154,6 +154,7 @@ export async function handleTicketModal(interaction: ModalSubmitInteraction) {
   let channel: TextChannel;
   try {
     const categoryId = process.env["TICKET_CATEGORY_ID"] ?? undefined;
+    logger.info({ categoryId: categoryId ?? "not set" }, "Creating ticket channel");
 
     channel = await interaction.guild.channels.create({
       name: `ticket-${interaction.user.username}-${ticketId.toLowerCase()}`,
