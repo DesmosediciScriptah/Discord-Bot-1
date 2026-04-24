@@ -273,7 +273,14 @@ async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
     return;
   }
 
+  const channel = interaction.channel as TextChannel | null;
+  if (!channel) {
+    await interaction.editReply("Could not find the channel to post in.");
+    return;
+  }
+
   const discohookUrl = interaction.options.getString("discohook_url")?.trim() ?? null;
+  logger.info({ userId: interaction.user.id, discohookUrl }, "handleVerifyPanel called");
 
   // Resolve embeds from Discohook share if a URL was provided
   let embeds: EmbedBuilder[] = [];
@@ -281,19 +288,26 @@ async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
 
   if (discohookUrl) {
     const payload = await resolveDiscohookUrl(discohookUrl);
+    logger.info({ discohookUrl, messageCount: payload?.messages?.length ?? 0 }, "Discohook payload for verifypanel");
+
     if (!payload || !payload.messages?.length) {
       await interaction.editReply(
-        "Could not read that Discohook URL. Check the link and try again. Falling back to the default panel.",
+        "Could not read that Discohook URL. Check the link and try again.",
       );
-    } else {
-      const msg = payload.messages[0];
-      if (msg.data.content) content = msg.data.content;
-      if (msg.data.embeds?.length) embeds = buildEmbeds(msg.data.embeds);
+      return;
+    }
+
+    const msg = payload.messages[0];
+    if (msg.data.content) content = msg.data.content;
+    if (msg.data.embeds?.length) {
+      embeds = buildEmbeds(msg.data.embeds);
+      logger.info({ rawEmbedCount: msg.data.embeds.length, builtEmbedCount: embeds.length }, "Built embeds from Discohook");
     }
   }
 
-  // Fall back to the default embed if Discohook gave us nothing
+  // Fall back to the default embed if Discohook gave us nothing usable
   if (embeds.length === 0 && !content) {
+    logger.info("verifypanel: using default embed");
     embeds = [
       new EmbedBuilder()
         .setTitle("✅ IQbroker Account Verification")
@@ -316,11 +330,14 @@ async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(button);
 
-  const sendPayload: Parameters<typeof interaction.channel.send>[0] = { components: [row] };
+  const sendPayload: { content?: string; embeds?: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } = {
+    components: [row],
+  };
   if (content) sendPayload.content = content;
   if (embeds.length > 0) sendPayload.embeds = embeds;
 
-  await interaction.channel?.send(sendPayload);
+  logger.info({ channelId: channel.id, embedCount: embeds.length, hasContent: !!content }, "Posting verifypanel");
+  await channel.send(sendPayload);
   await interaction.editReply(
     discohookUrl && embeds.length > 0
       ? "Verification panel posted using your Discohook design!"
