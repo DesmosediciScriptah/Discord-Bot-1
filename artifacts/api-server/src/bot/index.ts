@@ -620,22 +620,24 @@ export async function startBot() {
   }
 
   const rest = new REST({ version: "10" }).setToken(token);
-  try {
-    logger.info("Registering Discord slash commands...");
-    await rest.put(Routes.applicationCommands(clientId), {
-      body: commands.map((cmd) => cmd.toJSON()),
-    });
-    logger.info("Discord slash commands registered");
-  } catch (err) {
-    logger.error({ err }, "Failed to register slash commands");
-  }
 
   const client = new Client({
     intents: [GatewayIntentBits.Guilds],
   });
 
-  client.on("clientReady", () => {
+  client.on("clientReady", async () => {
     logger.info({ tag: client.user?.tag }, "IQbroker Discord bot is ready");
+
+    // Register commands per-guild for instant availability (no propagation delay)
+    const commandBody = commands.map((cmd) => cmd.toJSON());
+    for (const guild of client.guilds.cache.values()) {
+      try {
+        await rest.put(Routes.applicationGuildCommands(clientId, guild.id), { body: commandBody });
+        logger.info({ guildId: guild.id, guildName: guild.name }, "Slash commands registered for guild");
+      } catch (err) {
+        logger.error({ err, guildId: guild.id }, "Failed to register slash commands for guild");
+      }
+    }
   });
 
   client.on("interactionCreate", async (interaction) => {
