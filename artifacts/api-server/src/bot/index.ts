@@ -40,12 +40,14 @@ import {
   SAY_MODAL_ID,
   EMBED_MODAL_ID,
   DISCOHOOK_MODAL_ID,
+  SENDFILES_SLOT_COUNT,
   handleSayCommand,
   handleSayModal,
   handleEmbedCommand,
   handleEmbedModal,
   handleDiscohookCommand,
   handleDiscohookModal,
+  handleSendFilesCommand,
 } from "./announce";
 
 const VERIFIED_ROLE_NAME = "Verified";
@@ -235,6 +237,22 @@ const commands = [
     .setName("verifypanel")
     .setDescription("[Admin] Post the verification panel with a button in this channel")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+
+  (() => {
+    const cmd = new SlashCommandBuilder()
+      .setName("sendfiles")
+      .setDescription("[Admin] Send up to 10 files directly as the bot in this channel")
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+      .addStringOption((opt) =>
+        opt.setName("message").setDescription("Optional text to include with the files").setRequired(false),
+      );
+    for (let i = 1; i <= SENDFILES_SLOT_COUNT; i++) {
+      cmd.addAttachmentOption((opt) =>
+        opt.setName(`file${i}`).setDescription(`File ${i}`).setRequired(false),
+      );
+    }
+    return cmd;
+  })(),
 ];
 
 // ─── Verify Panel ─────────────────────────────────────────────────────────────
@@ -672,6 +690,9 @@ export async function startBot() {
             break;
           case "verifypanel":
             await handleVerifyPanel(interaction);
+            break;
+          case "sendfiles":
+            await handleSendFilesCommand(interaction);
             break;
         }
         return;

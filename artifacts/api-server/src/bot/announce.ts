@@ -16,6 +16,77 @@ export const SAY_MODAL_ID = "say_modal";
 export const EMBED_MODAL_ID = "embed_modal";
 export const DISCOHOOK_MODAL_ID = "discohook_modal";
 
+// ─── /sendfiles ───────────────────────────────────────────────────────────────
+
+/** How many file slots to expose in /sendfiles (Discord max per message = 10) */
+export const SENDFILES_SLOT_COUNT = 10;
+
+export async function handleSendFilesCommand(interaction: ChatInputCommandInteraction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const channel = interaction.channel as TextChannel | null;
+  if (!channel) {
+    await interaction.editReply("Could not find the channel to send in.");
+    return;
+  }
+
+  const message = interaction.options.getString("message")?.trim() ?? undefined;
+
+  // Collect all provided attachment options
+  const attachments = Array.from(
+    { length: SENDFILES_SLOT_COUNT },
+    (_, i) => interaction.options.getAttachment(`file${i + 1}`),
+  ).filter(Boolean) as NonNullable<ReturnType<typeof interaction.options.getAttachment>>[];
+
+  if (attachments.length === 0 && !message) {
+    await interaction.editReply("Please provide at least one file or a message.");
+    return;
+  }
+
+  // Download all files in parallel
+  const fetchResults = await Promise.allSettled(
+    attachments.map(async (att) => {
+      const res = await fetch(att.url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buffer = Buffer.from(await res.arrayBuffer());
+      logger.info({ name: att.name, contentType: att.contentType }, "Fetched sendfiles attachment");
+      return new AttachmentBuilder(buffer, { name: att.name });
+    }),
+  );
+
+  const files: AttachmentBuilder[] = [];
+  for (const result of fetchResults) {
+    if (result.status === "fulfilled") {
+      files.push(result.value);
+    } else {
+      logger.warn({ err: result.reason }, "Could not fetch sendfiles attachment");
+    }
+  }
+
+  if (files.length === 0 && !message) {
+    await interaction.editReply("All file downloads failed. Please try again.");
+    return;
+  }
+
+  // Discord limits 10 files per message — send in batches if needed
+  const BATCH = 10;
+  let sent = 0;
+  for (let i = 0; i < Math.max(1, Math.ceil(files.length / BATCH)); i++) {
+    const batch = files.slice(i * BATCH, (i + 1) * BATCH);
+    const payload: { content?: string; files?: AttachmentBuilder[] } = {};
+    if (i === 0 && message) payload.content = message;
+    if (batch.length > 0) payload.files = batch;
+    if (!payload.content && !payload.files?.length) continue;
+    await channel.send(payload);
+    sent++;
+  }
+
+  logger.info({ userId: interaction.user.id, channelId: channel.id, fileCount: files.length }, "Bot sent files");
+  await interaction.editReply(
+    `Done! Sent ${files.length} file${files.length !== 1 ? "s" : ""}${message ? " with message" : ""}.`,
+  );
+}
+
 // ─── /say ─────────────────────────────────────────────────────────────────────
 
 export async function handleSayCommand(interaction: ChatInputCommandInteraction) {
