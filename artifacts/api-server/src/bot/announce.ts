@@ -210,7 +210,15 @@ async function resolveDiscohookUrl(url: string): Promise<DiscohookPayload | null
   return decodeDiscohookDataUrl(url);
 }
 
-function buildEmbeds(raw: DiscohookEmbed[]): EmbedBuilder[] {
+function resolveAttachmentUrl(url: string, attachmentMap: Map<string, string>): string {
+  if (url.startsWith("attachment://")) {
+    const filename = url.slice("attachment://".length);
+    return attachmentMap.get(filename) ?? url;
+  }
+  return url;
+}
+
+function buildEmbeds(raw: DiscohookEmbed[], attachmentMap: Map<string, string> = new Map()): EmbedBuilder[] {
   return raw.map((e) => {
     const embed = new EmbedBuilder();
     if (e.title) embed.setTitle(e.title);
@@ -219,8 +227,8 @@ function buildEmbeds(raw: DiscohookEmbed[]): EmbedBuilder[] {
     if (e.url) embed.setURL(e.url);
     if (e.footer) embed.setFooter({ text: e.footer.text, iconURL: e.footer.icon_url });
     if (e.author) embed.setAuthor({ name: e.author.name, url: e.author.url, iconURL: e.author.icon_url });
-    if (e.image?.url) embed.setImage(e.image.url);
-    if (e.thumbnail?.url) embed.setThumbnail(e.thumbnail.url);
+    if (e.image?.url) embed.setImage(resolveAttachmentUrl(e.image.url, attachmentMap));
+    if (e.thumbnail?.url) embed.setThumbnail(resolveAttachmentUrl(e.thumbnail.url, attachmentMap));
     if (e.timestamp) embed.setTimestamp(new Date(e.timestamp));
     if (e.fields?.length) {
       embed.addFields(
@@ -274,25 +282,28 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
   for (const msg of payload.messages) {
     const rawContent = msg.data.content;
     const content = typeof rawContent === "string" && rawContent.trim() ? rawContent.trim() : undefined;
-    const embeds = buildEmbeds(msg.data.embeds ?? []);
-
-    logger.info({ content, embedCount: embeds.length }, "Discohook message data");
-
     // Build Discord attachments from Discohook attachment URLs
+    // Also build a filename→url map so embeds using attachment:// can reference them
     const files: AttachmentBuilder[] = [];
+    const attachmentMap = new Map<string, string>();
     for (const att of msg.data.attachments ?? []) {
       if (!att.url) continue;
+      const name = att.filename ?? att.url.split("/").pop() ?? "image.png";
       try {
         const imgRes = await fetch(att.url);
         if (imgRes.ok) {
           const buffer = Buffer.from(await imgRes.arrayBuffer());
-          const name = att.filename ?? att.url.split("/").pop() ?? "image.png";
           files.push(new AttachmentBuilder(buffer, { name }));
+          attachmentMap.set(name, `attachment://${name}`);
         }
       } catch (err) {
         logger.warn({ err, url: att.url }, "Could not fetch Discohook attachment");
       }
     }
+
+    const embeds = buildEmbeds(msg.data.embeds ?? [], attachmentMap);
+
+    logger.info({ content, embedCount: embeds.length, fileCount: files.length }, "Discohook message data");
 
     try {
       const sendPayload: { content?: string; embeds?: EmbedBuilder[]; files?: AttachmentBuilder[] } = {};

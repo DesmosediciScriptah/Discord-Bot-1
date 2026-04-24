@@ -203,7 +203,7 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
     await interaction.user.send(
       `**IQbroker Verification Successful!**\n\n` +
         `Here is your unique verification code — keep this safe:\n\n` +
-        `\`\`\`${uniqueCode}\`\`\`\n` +
+        `||${uniqueCode}||\n\n` +
         `This code is tied to your IQbroker account and cannot be reused by anyone else.`,
     );
   } catch {
@@ -234,7 +234,7 @@ async function handleCheckUser(interaction: ChatInputCommandInteraction) {
     `<@${targetUser.id}> is **verified**.\n` +
       `IQbroker ID: \`${verified.iqbrokerId}\`\n` +
       `Email: \`${verified.email}\`\n` +
-      `Unique Code: \`${verified.uniqueCode}\`\n` +
+      `Unique Code: ||${verified.uniqueCode}||\n` +
       `Verified at: <t:${Math.floor(verified.verifiedAt.getTime() / 1000)}:F>`,
   );
 }
