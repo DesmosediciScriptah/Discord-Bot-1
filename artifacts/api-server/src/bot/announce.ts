@@ -184,33 +184,75 @@ function decodeDiscohookDataUrl(url: string): DiscohookPayload | null {
   }
 }
 
-async function fetchDiscohookShareUrl(url: string): Promise<DiscohookPayload | null> {
+/** Extract a shareId from any known Discohook URL format:
+ *  - https://discohook.app/?share=XXXX
+ *  - https://share.discohook.app/go/XXXX   (short-link redirect)
+ *  - https://discohook.app/go/XXXX
+ */
+function extractDiscohookShareId(url: string): string | null {
   try {
     const parsed = new URL(url);
-    const shareId = parsed.searchParams.get("share");
+    // ?share= query param
+    const fromQuery = parsed.searchParams.get("share");
+    if (fromQuery) return fromQuery;
+    // /go/<id> path segment
+    const goMatch = parsed.pathname.match(/\/go\/([A-Za-z0-9_-]+)/);
+    if (goMatch) return goMatch[1];
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchDiscohookShareUrl(url: string): Promise<DiscohookPayload | null> {
+  try {
+    const shareId = extractDiscohookShareId(url);
     if (!shareId) return null;
 
-    const res = await fetch(`https://discohook.app/api/v1/share/${shareId}`);
-    if (!res.ok) return null;
+    // Try v1 API first, then fall back to an alternate endpoint format
+    const endpoints = [
+      `https://discohook.app/api/v1/share/${shareId}`,
+      `https://discohook.app/api/share/${shareId}`,
+    ];
 
-    const rawText = await res.text();
-    logger.info({ shareId, raw: rawText.slice(0, 2000) }, "Discohook share API raw response");
+    let rawText: string | null = null;
+    for (const endpoint of endpoints) {
+      const res = await fetch(endpoint, {
+        headers: { "Accept": "application/json" },
+      });
+      if (res.ok) {
+        rawText = await res.text();
+        logger.info({ shareId, endpoint, raw: rawText.slice(0, 3000) }, "Discohook share API raw response");
+        break;
+      }
+      logger.warn({ shareId, endpoint, status: res.status }, "Discohook API endpoint failed");
+    }
+
+    if (!rawText) return null;
 
     const json = JSON.parse(rawText) as {
       data: { messages: Array<{ data: DiscohookMessage["data"]; reference?: Record<string, string> }> };
     };
 
+    const msgs = json?.data?.messages;
+    if (!Array.isArray(msgs)) {
+      logger.warn({ shareId, rawText: rawText.slice(0, 500) }, "Discohook: unexpected API response shape");
+      return null;
+    }
+
     return {
-      messages: json.data.messages.map((m) => ({ data: m.data, reference: m.reference })),
+      messages: msgs.map((m) => ({ data: m.data, reference: m.reference })),
     };
-  } catch {
+  } catch (err) {
+    logger.error({ err }, "fetchDiscohookShareUrl error");
     return null;
   }
 }
 
 async function resolveDiscohookUrl(url: string): Promise<DiscohookPayload | null> {
   const parsed = new URL(url);
-  if (parsed.searchParams.has("share")) {
+  if (parsed.searchParams.has("share") || parsed.pathname.includes("/go/") ||
+      parsed.hostname === "share.discohook.app") {
     return fetchDiscohookShareUrl(url);
   }
   return decodeDiscohookDataUrl(url);
@@ -292,33 +334,58 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
     // URL can be in att.url directly, or in msg.reference keyed by attachment id.
     const files: AttachmentBuilder[] = [];
     const attachmentMap = new Map<string, string>();
-    for (const att of msg.data.attachments ?? []) {
+    const rawAttachments = msg.data.attachments ?? [];
+    logger.info({ attachmentCount: rawAttachments.length, raw: JSON.stringify(rawAttachments) }, "Discohook attachments raw");
+    for (const att of rawAttachments) {
       const idKey = String(att.id ?? "");
-      const fileUrl = att.url ?? msg.reference?.[idKey] ?? null;
-      if (!fileUrl) continue;
+      // Resolve URL: try att.url first, then reference map by id, then reference map by filename
+      const fileUrl = att.url ?? msg.reference?.[idKey] ??
+        (att.filename ? msg.reference?.[att.filename] : undefined) ??
+        (att.name ? msg.reference?.[att.name] : undefined) ?? null;
+
+      if (!fileUrl) {
+        logger.warn({ att }, "Discohook attachment has no resolvable URL, skipping");
+        continue;
+      }
 
       try {
-        const fileRes = await fetch(fileUrl);
-        if (!fileRes.ok) continue;
+        const fileRes = await fetch(fileUrl, { headers: { "User-Agent": "DiscordBot (IQbroker, 1.0)" } });
+        if (!fileRes.ok) {
+          logger.warn({ status: fileRes.status, fileUrl }, "Discohook attachment fetch failed");
+          continue;
+        }
 
-        // Determine filename — prefer explicit name, fall back to URL path, then content-type
+        // Determine filename — prefer explicit name, then URL path, then content-type sniff
         let name = att.filename ?? att.name ?? fileUrl.split("/").pop()?.split("?")[0] ?? "";
+        const ct = fileRes.headers.get("content-type") ?? "";
+        const ctBase = ct.split(";")[0].trim().toLowerCase();
+
         if (!name || !name.includes(".")) {
-          const ct = fileRes.headers.get("content-type") ?? "";
           const extMap: Record<string, string> = {
-            "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
-            "image/webp": "webp", "application/pdf": "pdf",
-            "text/plain": "txt", "application/zip": "zip",
-            "video/mp4": "mp4", "audio/mpeg": "mp3",
+            "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg",
+            "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg",
+            "application/pdf": "pdf",
+            "application/msword": "doc",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+            "application/vnd.ms-excel": "xls",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+            "application/vnd.ms-powerpoint": "ppt",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+            "text/plain": "txt", "text/html": "html", "text/csv": "csv",
+            "application/json": "json",
+            "application/zip": "zip", "application/x-zip-compressed": "zip",
+            "application/x-rar-compressed": "rar", "application/x-7z-compressed": "7z",
+            "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
+            "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav",
           };
-          const ext = extMap[ct.split(";")[0].trim()] ?? "bin";
+          const ext = extMap[ctBase] ?? "bin";
           name = name || `file.${ext}`;
         }
 
         const buffer = Buffer.from(await fileRes.arrayBuffer());
         files.push(new AttachmentBuilder(buffer, { name }));
         attachmentMap.set(name, `attachment://${name}`);
-        logger.info({ name, fileUrl }, "Fetched Discohook attachment");
+        logger.info({ name, fileUrl, contentType: ctBase }, "Fetched Discohook attachment");
       } catch (err) {
         logger.warn({ err, fileUrl }, "Could not fetch Discohook attachment");
       }

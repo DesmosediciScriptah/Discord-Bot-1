@@ -4,6 +4,9 @@ import {
   ButtonStyle,
   Client,
   GatewayIntentBits,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   REST,
   Routes,
   SlashCommandBuilder,
@@ -13,6 +16,7 @@ import {
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type GuildMember,
+  type ModalSubmitInteraction,
   type Role,
   type Guild,
   type TextChannel,
@@ -49,6 +53,8 @@ const SMART_TRADES_ROLE_ID = "1496721887949094982";
 
 const APPROVE_BTN_PREFIX = "approve_verify_";
 const DENY_BTN_PREFIX = "deny_verify_";
+export const VERIFY_BTN_ID = "verify_start_btn";
+export const VERIFY_MODAL_ID = "verify_form_modal";
 
 function generateUniqueCode(): string {
   return randomBytes(6).toString("hex").toUpperCase();
@@ -223,9 +229,16 @@ const commands = [
     .addUserOption((opt) =>
       opt.setName("user").setDescription("Discord user to unverify").setRequired(true),
     ),
+
+  new SlashCommandBuilder()
+    .setName("verifypanel")
+    .setDescription("[Admin] Post the verification panel with a button in this channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
 ];
 
-async function handleVerify(interaction: ChatInputCommandInteraction) {
+// ─── Verify Panel ─────────────────────────────────────────────────────────────
+
+async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
   await interaction.deferReply({ ephemeral: true });
 
   if (!interaction.guild) {
@@ -233,12 +246,70 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
     return;
   }
 
-  const accountId = interaction.options.getString("account_id", true).trim();
-  const email = interaction.options.getString("email", true).trim().toLowerCase();
+  const embed = new EmbedBuilder()
+    .setTitle("✅ IQbroker Account Verification")
+    .setDescription(
+      "To gain access to this server, you need to verify your **IQbroker account**.\n\n" +
+      "Click the button below and enter your **IQbroker Account ID** and **registered email address**.\n\n" +
+      "An admin will review your request and approve it shortly. You'll receive a DM once it's processed.",
+    )
+    .setColor(0x57f287)
+    .setFooter({ text: "SmartFinance Verification System" })
+    .setTimestamp();
+
+  const button = new ButtonBuilder()
+    .setCustomId(VERIFY_BTN_ID)
+    .setLabel("Verify My Account")
+    .setStyle(ButtonStyle.Success)
+    .setEmoji("✅");
+
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(button);
+
+  await interaction.channel?.send({ embeds: [embed], components: [row] });
+  await interaction.editReply("Verification panel posted!");
+}
+
+export async function handleVerifyButton(interaction: ButtonInteraction) {
+  const modal = new ModalBuilder()
+    .setCustomId(VERIFY_MODAL_ID)
+    .setTitle("IQbroker Account Verification");
+
+  const accountInput = new TextInputBuilder()
+    .setCustomId("verify_account_id")
+    .setLabel("IQbroker Account ID")
+    .setPlaceholder("Your IQbroker account ID (e.g. 3243252)")
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true);
+
+  const emailInput = new TextInputBuilder()
+    .setCustomId("verify_email")
+    .setLabel("IQbroker Registered Email")
+    .setPlaceholder("example@email.com")
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true);
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(accountInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(emailInput),
+  );
+
+  await interaction.showModal(modal);
+}
+
+// Shared core logic used by both the slash command and modal
+async function processVerification(
+  interaction: ChatInputCommandInteraction | ModalSubmitInteraction,
+  accountId: string,
+  email: string,
+) {
+  if (!interaction.guild) {
+    await interaction.editReply("This command can only be used in a server.");
+    return;
+  }
+
   const discordUserId = interaction.user.id;
   const discordUsername = interaction.user.tag;
 
-  // Check already fully verified
   const alreadyVerified = await db.query.verifiedUsersTable.findFirst({
     where: eq(verifiedUsersTable.discordUserId, discordUserId),
   });
@@ -249,7 +320,6 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
     return;
   }
 
-  // Check already pending
   const alreadyPending = await db.query.pendingVerificationsTable.findFirst({
     where: eq(pendingVerificationsTable.discordUserId, discordUserId),
   });
@@ -260,12 +330,10 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
     return;
   }
 
-  // Assign Pending Evaluation role
   const member = interaction.member as GuildMember;
   const pendingRole = await getOrCreateRole(interaction.guild, PENDING_ROLE_NAME, 0xffa500);
   await member.roles.add(pendingRole);
 
-  // Store in DB
   await db.insert(pendingVerificationsTable).values({
     discordUserId,
     discordUsername,
@@ -273,7 +341,6 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
     email,
   });
 
-  // Send pending notice to log channel with Approve/Deny buttons
   await logPendingVerification(
     interaction.client,
     discordUserId,
@@ -288,6 +355,20 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
   await interaction.editReply(
     `Your verification request has been submitted! You have been given the **${PENDING_ROLE_NAME}** role while an admin reviews your request.\n\nYou will receive a DM once your verification is approved or denied.`,
   );
+}
+
+export async function handleVerifyModal(interaction: ModalSubmitInteraction) {
+  await interaction.deferReply({ ephemeral: true });
+  const accountId = interaction.fields.getTextInputValue("verify_account_id").trim();
+  const email = interaction.fields.getTextInputValue("verify_email").trim().toLowerCase();
+  await processVerification(interaction, accountId, email);
+}
+
+async function handleVerify(interaction: ChatInputCommandInteraction) {
+  await interaction.deferReply({ ephemeral: true });
+  const accountId = interaction.options.getString("account_id", true).trim();
+  const email = interaction.options.getString("email", true).trim().toLowerCase();
+  await processVerification(interaction, accountId, email);
 }
 
 async function handleApproveVerify(interaction: ButtonInteraction, discordUserId: string) {
@@ -586,12 +667,19 @@ export async function startBot() {
           case "unverify":
             await handleUnverify(interaction);
             break;
+          case "verifypanel":
+            await handleVerifyPanel(interaction);
+            break;
         }
         return;
       }
 
       // Button interactions
       if (interaction.isButton()) {
+        if (interaction.customId === VERIFY_BTN_ID) {
+          await handleVerifyButton(interaction);
+          return;
+        }
         if (interaction.customId === TICKET_BTN_ID) {
           await handleTicketButton(interaction);
           return;
@@ -615,6 +703,10 @@ export async function startBot() {
 
       // Modal submissions
       if (interaction.isModalSubmit()) {
+        if (interaction.customId === VERIFY_MODAL_ID) {
+          await handleVerifyModal(interaction);
+          return;
+        }
         if (interaction.customId === TICKET_MODAL_ID) {
           await handleTicketModal(interaction);
           return;
