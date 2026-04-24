@@ -154,7 +154,9 @@ interface DiscohookEmbed {
 interface DiscohookAttachment {
   id?: string | number;
   filename?: string;
+  name?: string;
   url?: string;
+  description?: string;
 }
 
 interface DiscohookMessage {
@@ -163,6 +165,7 @@ interface DiscohookMessage {
     embeds?: DiscohookEmbed[];
     attachments?: DiscohookAttachment[];
   };
+  reference?: Record<string, string>;
 }
 
 interface DiscohookPayload {
@@ -191,11 +194,11 @@ async function fetchDiscohookShareUrl(url: string): Promise<DiscohookPayload | n
     if (!res.ok) return null;
 
     const json = (await res.json()) as {
-      data: { messages: Array<{ data: DiscohookMessage["data"] }> };
+      data: { messages: Array<{ data: DiscohookMessage["data"]; reference?: Record<string, string> }> };
     };
 
     return {
-      messages: json.data.messages.map((m) => ({ data: m.data })),
+      messages: json.data.messages.map((m) => ({ data: m.data, reference: m.reference })),
     };
   } catch {
     return null;
@@ -282,22 +285,39 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
   for (const msg of payload.messages) {
     const rawContent = msg.data.content;
     const content = typeof rawContent === "string" && rawContent.trim() ? rawContent.trim() : undefined;
-    // Build Discord attachments from Discohook attachment URLs
-    // Also build a filename→url map so embeds using attachment:// can reference them
+    // Build Discord attachments from Discohook attachment URLs.
+    // URL can be in att.url directly, or in msg.reference keyed by attachment id.
     const files: AttachmentBuilder[] = [];
     const attachmentMap = new Map<string, string>();
     for (const att of msg.data.attachments ?? []) {
-      if (!att.url) continue;
-      const name = att.filename ?? att.url.split("/").pop() ?? "image.png";
+      const idKey = String(att.id ?? "");
+      const fileUrl = att.url ?? msg.reference?.[idKey] ?? null;
+      if (!fileUrl) continue;
+
       try {
-        const imgRes = await fetch(att.url);
-        if (imgRes.ok) {
-          const buffer = Buffer.from(await imgRes.arrayBuffer());
-          files.push(new AttachmentBuilder(buffer, { name }));
-          attachmentMap.set(name, `attachment://${name}`);
+        const fileRes = await fetch(fileUrl);
+        if (!fileRes.ok) continue;
+
+        // Determine filename — prefer explicit name, fall back to URL path, then content-type
+        let name = att.filename ?? att.name ?? fileUrl.split("/").pop()?.split("?")[0] ?? "";
+        if (!name || !name.includes(".")) {
+          const ct = fileRes.headers.get("content-type") ?? "";
+          const extMap: Record<string, string> = {
+            "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
+            "image/webp": "webp", "application/pdf": "pdf",
+            "text/plain": "txt", "application/zip": "zip",
+            "video/mp4": "mp4", "audio/mpeg": "mp3",
+          };
+          const ext = extMap[ct.split(";")[0].trim()] ?? "bin";
+          name = name || `file.${ext}`;
         }
+
+        const buffer = Buffer.from(await fileRes.arrayBuffer());
+        files.push(new AttachmentBuilder(buffer, { name }));
+        attachmentMap.set(name, `attachment://${name}`);
+        logger.info({ name, fileUrl }, "Fetched Discohook attachment");
       } catch (err) {
-        logger.warn({ err, url: att.url }, "Could not fetch Discohook attachment");
+        logger.warn({ err, fileUrl }, "Could not fetch Discohook attachment");
       }
     }
 
