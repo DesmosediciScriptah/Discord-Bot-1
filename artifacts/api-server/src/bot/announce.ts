@@ -210,7 +210,7 @@ interface DiscohookField {
   inline?: boolean;
 }
 
-interface DiscohookEmbed {
+export interface DiscohookEmbed {
   title?: string;
   description?: string;
   color?: number;

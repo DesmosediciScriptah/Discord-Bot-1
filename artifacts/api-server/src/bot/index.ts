@@ -50,6 +50,7 @@ import {
   handleSendFilesCommand,
   resolveDiscohookUrl,
   buildEmbeds,
+  type DiscohookEmbed,
 } from "./announce";
 
 const VERIFIED_ROLE_NAME = "Verified";
@@ -244,6 +245,12 @@ const commands = [
         .setName("discohook_url")
         .setDescription("Optional Discohook share URL to use as the panel embed design")
         .setRequired(false),
+    )
+    .addAttachmentOption((opt) =>
+      opt.setName("image1").setDescription("First image to embed (replaces attachment://unknown.png slot 1)").setRequired(false),
+    )
+    .addAttachmentOption((opt) =>
+      opt.setName("image2").setDescription("Second image to embed (replaces attachment://unknown.png slot 2)").setRequired(false),
     ),
 
   (() => {
@@ -299,9 +306,29 @@ async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
 
     const msg = payload.messages[0];
     if (msg.data.content) content = msg.data.content;
+
     if (msg.data.embeds?.length) {
-      embeds = buildEmbeds(msg.data.embeds);
-      logger.info({ rawEmbedCount: msg.data.embeds.length, builtEmbedCount: embeds.length }, "Built embeds from Discohook");
+      // Collect image URLs provided directly via slash command options
+      const image1 = interaction.options.getAttachment("image1");
+      const image2 = interaction.options.getAttachment("image2");
+      const imageSlots = [image1?.url, image2?.url].filter(Boolean) as string[];
+      let slotIndex = 0;
+
+      // For image-only embeds whose URL is an unresolved attachment://, swap in provided image URLs
+      const patchedEmbeds: DiscohookEmbed[] = msg.data.embeds.map((e) => {
+        const isImageOnly = e.image?.url?.startsWith("attachment://") &&
+          !e.title && !e.description && !e.footer && !e.fields?.length && !e.author && !e.url;
+        if (isImageOnly && slotIndex < imageSlots.length) {
+          return { ...e, image: { url: imageSlots[slotIndex++] } };
+        }
+        return e;
+      });
+
+      embeds = buildEmbeds(patchedEmbeds);
+      logger.info(
+        { rawEmbedCount: msg.data.embeds.length, builtEmbedCount: embeds.length, imageSlotsFilled: slotIndex },
+        "Built embeds from Discohook",
+      );
     }
   }
 
