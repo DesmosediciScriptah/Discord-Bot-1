@@ -13,6 +13,7 @@ import {
   PermissionFlagsBits,
   WebhookClient,
   EmbedBuilder,
+  MessageFlags,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type GuildMember,
@@ -239,7 +240,7 @@ const commands = [
 // ─── Verify Panel ─────────────────────────────────────────────────────────────
 
 async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (!interaction.guild) {
     await interaction.editReply("This command can only be used in a server.");
@@ -358,21 +359,21 @@ async function processVerification(
 }
 
 export async function handleVerifyModal(interaction: ModalSubmitInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const accountId = interaction.fields.getTextInputValue("verify_account_id").trim();
   const email = interaction.fields.getTextInputValue("verify_email").trim().toLowerCase();
   await processVerification(interaction, accountId, email);
 }
 
 async function handleVerify(interaction: ChatInputCommandInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const accountId = interaction.options.getString("account_id", true).trim();
   const email = interaction.options.getString("email", true).trim().toLowerCase();
   await processVerification(interaction, accountId, email);
 }
 
 async function handleApproveVerify(interaction: ButtonInteraction, discordUserId: string) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const pending = await db.query.pendingVerificationsTable.findFirst({
     where: eq(pendingVerificationsTable.discordUserId, discordUserId),
@@ -455,7 +456,7 @@ async function handleApproveVerify(interaction: ButtonInteraction, discordUserId
 }
 
 async function handleDenyVerify(interaction: ButtonInteraction, discordUserId: string) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const pending = await db.query.pendingVerificationsTable.findFirst({
     where: eq(pendingVerificationsTable.discordUserId, discordUserId),
@@ -510,7 +511,7 @@ async function handleDenyVerify(interaction: ButtonInteraction, discordUserId: s
 }
 
 async function handleCheckUser(interaction: ChatInputCommandInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const targetUser = interaction.options.getUser("user", true);
 
@@ -547,7 +548,7 @@ async function handleCheckUser(interaction: ChatInputCommandInteraction) {
 }
 
 async function handleUnverify(interaction: ChatInputCommandInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const targetUser = interaction.options.getUser("user", true);
 
@@ -728,7 +729,7 @@ export async function startBot() {
       }
     } catch (err) {
       logger.error({ err }, "Error handling interaction");
-      const reply = { content: "An error occurred. Please try again.", ephemeral: true };
+      const reply = { content: "An error occurred. Please try again.", flags: MessageFlags.Ephemeral };
       try {
         if (
           (interaction.isCommand() || interaction.isButton() || interaction.isModalSubmit()) &&

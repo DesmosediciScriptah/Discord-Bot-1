@@ -2,6 +2,7 @@ import {
   ActionRowBuilder,
   AttachmentBuilder,
   EmbedBuilder,
+  MessageFlags,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -38,7 +39,7 @@ export async function handleSayCommand(interaction: ChatInputCommandInteraction)
 }
 
 export async function handleSayModal(interaction: ModalSubmitInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const message = interaction.fields.getTextInputValue("say_message").trim();
   const channel = interaction.channel as TextChannel | null;
@@ -102,7 +103,7 @@ export async function handleEmbedCommand(interaction: ChatInputCommandInteractio
 }
 
 export async function handleEmbedModal(interaction: ModalSubmitInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const title = interaction.fields.getTextInputValue("embed_title").trim() || null;
   const colorRaw = interaction.fields.getTextInputValue("embed_color").trim();
@@ -307,7 +308,7 @@ export async function handleDiscohookCommand(interaction: ChatInputCommandIntera
 }
 
 export async function handleDiscohookModal(interaction: ModalSubmitInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const url = interaction.fields.getTextInputValue("discohook_url").trim();
   const channel = interaction.channel as TextChannel | null;
@@ -332,62 +333,69 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
     const content = typeof rawContent === "string" && rawContent.trim() ? rawContent.trim() : undefined;
     // Build Discord attachments from Discohook attachment URLs.
     // URL can be in att.url directly, or in msg.reference keyed by attachment id.
-    const files: AttachmentBuilder[] = [];
     const attachmentMap = new Map<string, string>();
     const rawAttachments = msg.data.attachments ?? [];
     logger.info({ attachmentCount: rawAttachments.length, raw: JSON.stringify(rawAttachments) }, "Discohook attachments raw");
-    for (const att of rawAttachments) {
-      const idKey = String(att.id ?? "");
-      // Resolve URL: try att.url first, then reference map by id, then reference map by filename
-      const fileUrl = att.url ?? msg.reference?.[idKey] ??
-        (att.filename ? msg.reference?.[att.filename] : undefined) ??
-        (att.name ? msg.reference?.[att.name] : undefined) ?? null;
 
-      if (!fileUrl) {
-        logger.warn({ att }, "Discohook attachment has no resolvable URL, skipping");
-        continue;
-      }
+    const MIME_EXT: Record<string, string> = {
+      "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg",
+      "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg",
+      "application/pdf": "pdf",
+      "application/msword": "doc",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+      "application/vnd.ms-excel": "xls",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+      "application/vnd.ms-powerpoint": "ppt",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+      "text/plain": "txt", "text/html": "html", "text/csv": "csv",
+      "application/json": "json",
+      "application/zip": "zip", "application/x-zip-compressed": "zip",
+      "application/x-rar-compressed": "rar", "application/x-7z-compressed": "7z",
+      "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
+      "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav",
+    };
 
-      try {
+    // Fetch all attachments in parallel for speed
+    const fetchResults = await Promise.allSettled(
+      rawAttachments.map(async (att) => {
+        const idKey = String(att.id ?? "");
+        const fileUrl = att.url ?? msg.reference?.[idKey] ??
+          (att.filename ? msg.reference?.[att.filename] : undefined) ??
+          (att.name ? msg.reference?.[att.name] : undefined) ?? null;
+
+        if (!fileUrl) {
+          logger.warn({ att }, "Discohook attachment has no resolvable URL, skipping");
+          return null;
+        }
+
         const fileRes = await fetch(fileUrl, { headers: { "User-Agent": "DiscordBot (IQbroker, 1.0)" } });
         if (!fileRes.ok) {
           logger.warn({ status: fileRes.status, fileUrl }, "Discohook attachment fetch failed");
-          continue;
+          return null;
         }
 
-        // Determine filename — prefer explicit name, then URL path, then content-type sniff
         let name = att.filename ?? att.name ?? fileUrl.split("/").pop()?.split("?")[0] ?? "";
         const ct = fileRes.headers.get("content-type") ?? "";
         const ctBase = ct.split(";")[0].trim().toLowerCase();
 
         if (!name || !name.includes(".")) {
-          const extMap: Record<string, string> = {
-            "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg",
-            "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg",
-            "application/pdf": "pdf",
-            "application/msword": "doc",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-            "application/vnd.ms-excel": "xls",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-            "application/vnd.ms-powerpoint": "ppt",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
-            "text/plain": "txt", "text/html": "html", "text/csv": "csv",
-            "application/json": "json",
-            "application/zip": "zip", "application/x-zip-compressed": "zip",
-            "application/x-rar-compressed": "rar", "application/x-7z-compressed": "7z",
-            "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
-            "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav",
-          };
-          const ext = extMap[ctBase] ?? "bin";
+          const ext = MIME_EXT[ctBase] ?? "bin";
           name = name || `file.${ext}`;
         }
 
         const buffer = Buffer.from(await fileRes.arrayBuffer());
-        files.push(new AttachmentBuilder(buffer, { name }));
-        attachmentMap.set(name, `attachment://${name}`);
         logger.info({ name, fileUrl, contentType: ctBase }, "Fetched Discohook attachment");
-      } catch (err) {
-        logger.warn({ err, fileUrl }, "Could not fetch Discohook attachment");
+        return { builder: new AttachmentBuilder(buffer, { name }), name };
+      }),
+    );
+
+    const files: AttachmentBuilder[] = [];
+    for (const result of fetchResults) {
+      if (result.status === "fulfilled" && result.value) {
+        files.push(result.value.builder);
+        attachmentMap.set(result.value.name, `attachment://${result.value.name}`);
+      } else if (result.status === "rejected") {
+        logger.warn({ err: result.reason }, "Could not fetch Discohook attachment");
       }
     }
 

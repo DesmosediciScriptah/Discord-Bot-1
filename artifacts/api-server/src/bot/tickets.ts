@@ -4,6 +4,7 @@ import {
   ButtonStyle,
   ChannelType,
   EmbedBuilder,
+  MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
   TextInputBuilder,
@@ -165,7 +166,7 @@ async function closeTicket(
 // ─── Panel ────────────────────────────────────────────────────────────────────
 
 export async function handleTicketPanel(interaction: ChatInputCommandInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (!interaction.guild) {
     await interaction.editReply("This command can only be used in a server.");
@@ -248,7 +249,7 @@ export async function handleTicketButton(interaction: ButtonInteraction) {
 // ─── Modal Submit ─────────────────────────────────────────────────────────────
 
 export async function handleTicketModal(interaction: ModalSubmitInteraction) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (!interaction.guild) {
     await interaction.editReply("This command can only be used in a server.");
@@ -391,7 +392,7 @@ export async function handleCloseTicket(
   interaction: ButtonInteraction,
   channelId: string,
 ) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const ticket = await db.query.ticketsTable.findFirst({
     where: eq(ticketsTable.channelId, channelId),
@@ -417,7 +418,7 @@ export async function handleCloseTicket(
 export async function handleCloseTicketCommand(
   interaction: ChatInputCommandInteraction,
 ) {
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (!interaction.channel) {
     await interaction.editReply("Run this inside a ticket channel.");
