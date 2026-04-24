@@ -48,6 +48,8 @@ import {
   handleDiscohookCommand,
   handleDiscohookModal,
   handleSendFilesCommand,
+  resolveDiscohookUrl,
+  buildEmbeds,
 } from "./announce";
 
 const VERIFIED_ROLE_NAME = "Verified";
@@ -236,7 +238,13 @@ const commands = [
   new SlashCommandBuilder()
     .setName("verifypanel")
     .setDescription("[Admin] Post the verification panel with a button in this channel")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption((opt) =>
+      opt
+        .setName("discohook_url")
+        .setDescription("Optional Discohook share URL to use as the panel embed design")
+        .setRequired(false),
+    ),
 
   (() => {
     const cmd = new SlashCommandBuilder()
@@ -265,16 +273,40 @@ async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
     return;
   }
 
-  const embed = new EmbedBuilder()
-    .setTitle("✅ IQbroker Account Verification")
-    .setDescription(
-      "To gain access to this server, you need to verify your **IQbroker account**.\n\n" +
-      "Click the button below and enter your **IQbroker Account ID** and **registered email address**.\n\n" +
-      "An admin will review your request and approve it shortly. You'll receive a DM once it's processed.",
-    )
-    .setColor(0x57f287)
-    .setFooter({ text: "SmartFinance Verification System" })
-    .setTimestamp();
+  const discohookUrl = interaction.options.getString("discohook_url")?.trim() ?? null;
+
+  // Resolve embeds from Discohook share if a URL was provided
+  let embeds: EmbedBuilder[] = [];
+  let content: string | undefined;
+
+  if (discohookUrl) {
+    const payload = await resolveDiscohookUrl(discohookUrl);
+    if (!payload || !payload.messages?.length) {
+      await interaction.editReply(
+        "Could not read that Discohook URL. Check the link and try again. Falling back to the default panel.",
+      );
+    } else {
+      const msg = payload.messages[0];
+      if (msg.data.content) content = msg.data.content;
+      if (msg.data.embeds?.length) embeds = buildEmbeds(msg.data.embeds);
+    }
+  }
+
+  // Fall back to the default embed if Discohook gave us nothing
+  if (embeds.length === 0 && !content) {
+    embeds = [
+      new EmbedBuilder()
+        .setTitle("✅ IQbroker Account Verification")
+        .setDescription(
+          "To gain access to this server, you need to verify your **IQbroker account**.\n\n" +
+          "Click the button below and enter your **IQbroker Account ID** and **registered email address**.\n\n" +
+          "An admin will review your request and approve it shortly. You'll receive a DM once it's processed.",
+        )
+        .setColor(0x57f287)
+        .setFooter({ text: "SmartFinance Verification System" })
+        .setTimestamp(),
+    ];
+  }
 
   const button = new ButtonBuilder()
     .setCustomId(VERIFY_BTN_ID)
@@ -284,8 +316,16 @@ async function handleVerifyPanel(interaction: ChatInputCommandInteraction) {
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(button);
 
-  await interaction.channel?.send({ embeds: [embed], components: [row] });
-  await interaction.editReply("Verification panel posted!");
+  const sendPayload: Parameters<typeof interaction.channel.send>[0] = { components: [row] };
+  if (content) sendPayload.content = content;
+  if (embeds.length > 0) sendPayload.embeds = embeds;
+
+  await interaction.channel?.send(sendPayload);
+  await interaction.editReply(
+    discohookUrl && embeds.length > 0
+      ? "Verification panel posted using your Discohook design!"
+      : "Verification panel posted!",
+  );
 }
 
 export async function handleVerifyButton(interaction: ButtonInteraction) {

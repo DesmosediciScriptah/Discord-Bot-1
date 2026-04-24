@@ -321,7 +321,7 @@ async function fetchDiscohookShareUrl(url: string): Promise<DiscohookPayload | n
   }
 }
 
-async function resolveDiscohookUrl(url: string): Promise<DiscohookPayload | null> {
+export async function resolveDiscohookUrl(url: string): Promise<DiscohookPayload | null> {
   const parsed = new URL(url);
   if (parsed.searchParams.has("share") || parsed.pathname.includes("/go/") ||
       parsed.hostname === "share.discohook.app") {
@@ -338,7 +338,7 @@ function resolveAttachmentUrl(url: string, attachmentMap: Map<string, string>): 
   return url;
 }
 
-function buildEmbeds(raw: DiscohookEmbed[], attachmentMap: Map<string, string> = new Map()): EmbedBuilder[] {
+export function buildEmbeds(raw: DiscohookEmbed[], attachmentMap: Map<string, string> = new Map()): EmbedBuilder[] {
   return raw.map((e) => {
     const embed = new EmbedBuilder();
     if (e.title) embed.setTitle(e.title);
