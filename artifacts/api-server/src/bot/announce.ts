@@ -296,7 +296,7 @@ export async function handleDiscohookCommand(interaction: ChatInputCommandIntera
   const urlInput = new TextInputBuilder()
     .setCustomId("discohook_url")
     .setLabel("Discohook Share URL")
-    .setPlaceholder("https://discohook.app/?data=...")
+    .setPlaceholder("https://discohook.app/?share=xxxxxx\n\nNote: files must be uploaded to Discohook's CDN first, then re-share.")
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true);
 
@@ -422,9 +422,25 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
   }
 
   if (sent === 0) {
-    await interaction.editReply(
-      "Nothing was sent — the Discohook share appears to have no content or embeds. Make sure you've added text or an embed in Discohook before sharing.",
+    // Build a diagnostic summary of what was actually in the share
+    const diagLines: string[] = ["**Nothing was sent.** Here's what the bot found in your share:"];
+    for (let i = 0; i < payload.messages.length; i++) {
+      const m = payload.messages[i];
+      const hasContent = typeof m.data.content === "string" && m.data.content.trim();
+      const embedCount = m.data.embeds?.length ?? 0;
+      const attCount = m.data.attachments?.length ?? 0;
+      diagLines.push(
+        `• Message ${i + 1}: content=${hasContent ? "✅" : "❌ (empty)"}, embeds=${embedCount}, attachments=${attCount}`,
+      );
+    }
+    diagLines.push(
+      "",
+      "**Why are my files missing?**",
+      "Discohook's share link only includes files that were fully uploaded to Discohook's CDN. If you added PDFs after generating the share link, or if they were only selected locally, they won't appear.",
+      "",
+      "**Fix:** In Discohook, re-upload your files to the message, then click **Share** again to get a fresh link.",
     );
+    await interaction.editReply(diagLines.join("\n"));
     return;
   }
 
