@@ -15,6 +15,7 @@ import {
   type GuildMember,
   type Role,
   type Guild,
+  type TextChannel,
 } from "discord.js";
 import { randomBytes } from "node:crypto";
 import { db } from "@workspace/db";
@@ -69,6 +70,7 @@ function getWebhookClient(): WebhookClient | null {
 }
 
 async function logPendingVerification(
+  client: Client,
   discordUserId: string,
   discordTag: string,
   avatarUrl: string,
@@ -76,9 +78,15 @@ async function logPendingVerification(
   iqbrokerId: string,
   email: string,
 ) {
-  const webhook = getWebhookClient();
-  if (!webhook) {
-    logger.warn("DISCORD_LOG_WEBHOOK not set, skipping log");
+  const channelId = process.env["DISCORD_LOG_CHANNEL_ID"];
+  if (!channelId) {
+    logger.warn("DISCORD_LOG_CHANNEL_ID not set — cannot send pending verification with buttons");
+    return;
+  }
+
+  const channel = await client.channels.fetch(channelId).catch(() => null);
+  if (!channel || !channel.isTextBased()) {
+    logger.warn({ channelId }, "DISCORD_LOG_CHANNEL_ID is not a valid text channel");
     return;
   }
 
@@ -109,8 +117,7 @@ async function logPendingVerification(
       .setEmoji("❌"),
   );
 
-  await webhook.send({ embeds: [embed], components: [row] });
-  webhook.destroy();
+  await (channel as TextChannel).send({ embeds: [embed], components: [row] });
 }
 
 async function logVerificationApproved(
@@ -266,8 +273,9 @@ async function handleVerify(interaction: ChatInputCommandInteraction) {
     email,
   });
 
-  // Log to webhook with Approve/Deny buttons
+  // Send pending notice to log channel with Approve/Deny buttons
   await logPendingVerification(
+    interaction.client,
     discordUserId,
     interaction.user.tag,
     interaction.user.displayAvatarURL({ size: 128 }),
