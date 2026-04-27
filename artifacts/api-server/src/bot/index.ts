@@ -895,11 +895,8 @@ export async function startBot() {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildModeration, // for mass-ban detection (not privileged)
-      // ⚠️ REQUIRES "Server Members Intent" to be enabled in Discord Developer Portal first:
-      // discord.com/developers → your app → Bot → Privileged Gateway Intents → Server Members Intent
-      // Once enabled there, uncomment the line below and restart:
-      // GatewayIntentBits.GuildMembers,
+      GatewayIntentBits.GuildModeration, // for mass-ban detection
+      GatewayIntentBits.GuildMembers,   // privileged — Server Members Intent enabled in Developer Portal
     ],
   });
 
