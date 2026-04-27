@@ -124,8 +124,8 @@ async function logPendingVerification(
       { name: "Discord User", value: `<@${discordUserId}> (${discordTag})`, inline: false },
       { name: "Discord ID", value: discordUserId, inline: true },
       { name: "Server", value: guildName, inline: true },
-      { name: "IQbroker Account ID", value: `||${iqbrokerId}||`, inline: true },
-      { name: "Email", value: `||${email}||`, inline: true },
+      { name: "IQbroker Account ID", value: iqbrokerId, inline: true },
+      { name: "Email", value: email, inline: true },
     )
     .setFooter({ text: "IQbroker Verification System — Admin action required" })
     .setTimestamp();
@@ -165,9 +165,9 @@ async function logVerificationApproved(
     .addFields(
       { name: "Discord User", value: `<@${discordUserId}> (${discordTag})`, inline: false },
       { name: "Approved By", value: approvedBy, inline: true },
-      { name: "IQbroker Account ID", value: `||${iqbrokerId}||`, inline: true },
-      { name: "Email", value: `||${email}||`, inline: true },
-      { name: "Unique Code", value: `||${uniqueCode}||`, inline: true },
+      { name: "IQbroker Account ID", value: iqbrokerId, inline: true },
+      { name: "Email", value: email, inline: true },
+      { name: "Unique Code", value: uniqueCode, inline: true },
     )
     .setFooter({ text: "IQbroker Verification System" })
     .setTimestamp();
@@ -597,7 +597,8 @@ async function handleApproveVerify(interaction: ButtonInteraction, discordUserId
       `**IQbroker Verification Approved!**\n\n` +
         `Your verification has been reviewed and approved by an admin.\n\n` +
         `Here is your unique verification code — keep this safe:\n\n` +
-        `||${uniqueCode}||\n\n` +
+        `${uniqueCode}
+\n` +
         `This code is tied to your IQbroker account and cannot be reused by anyone else.`,
     );
   } catch {
@@ -612,9 +613,9 @@ async function handleApproveVerify(interaction: ButtonInteraction, discordUserId
     .addFields(
       { name: "Discord User", value: `<@${discordUserId}> (${pending.discordUsername})`, inline: false },
       { name: "Approved By", value: `<@${interaction.user.id}> (${interaction.user.tag})`, inline: true },
-      { name: "IQbroker Account ID", value: `||${pending.iqbrokerId}||`, inline: true },
-      { name: "Email", value: `||${pending.email}||`, inline: true },
-      { name: "Unique Code", value: `||${uniqueCode}||`, inline: true },
+      { name: "IQbroker Account ID", value: pending.iqbrokerId, inline: true },
+      { name: "Email", value: pending.email, inline: true },
+      { name: "Unique Code", value: uniqueCode, inline: true },
     )
     .setFooter({ text: "IQbroker Verification System" })
     .setTimestamp();
@@ -679,8 +680,8 @@ async function handleDenyVerify(interaction: ButtonInteraction, discordUserId: s
     .addFields(
       { name: "Discord User", value: `<@${discordUserId}> (${pending.discordUsername})`, inline: false },
       { name: "Denied By", value: `<@${interaction.user.id}> (${interaction.user.tag})`, inline: true },
-      { name: "IQbroker Account ID", value: `||${pending.iqbrokerId}||`, inline: true },
-      { name: "Email", value: `||${pending.email}||`, inline: true },
+      { name: "IQbroker Account ID", value: pending.iqbrokerId, inline: true },
+      { name: "Email", value: pending.email, inline: true },
     )
     .setFooter({ text: "IQbroker Verification System" })
     .setTimestamp();
@@ -715,7 +716,7 @@ async function handleCheckUser(interaction: ChatInputCommandInteraction) {
       `<@${targetUser.id}> is **verified**.\n` +
         `IQbroker ID: \`${verified.iqbrokerId}\`\n` +
         `Email: \`${verified.email}\`\n` +
-        `Unique Code: ||${verified.uniqueCode}||\n` +
+        `Unique Code: \`${verified.uniqueCode}\`\n` +
         `Verified at: <t:${Math.floor(verified.verifiedAt.getTime() / 1000)}:F>`,
     );
     return;
