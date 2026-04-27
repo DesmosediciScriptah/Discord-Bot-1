@@ -53,7 +53,16 @@ import {
   buildEmbeds,
   type DiscohookEmbed,
 } from "./announce";
-import { lockdownGuild, unlockGuild, isLocked, handleMemberJoin } from "./antiraid";
+import {
+  lockdownGuild,
+  unlockGuild,
+  isLocked,
+  handleMemberJoin,
+  handleChannelDelete,
+  handleBanAdd,
+  handleMemberRemove,
+  handleMemberUpdate,
+} from "./antiraid";
 
 const VERIFIED_ROLE_NAME = "Verified";
 const PENDING_ROLE_NAME = "Pending Evaluation";
@@ -880,9 +889,10 @@ export async function startBot() {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
-      // GuildMembers is a privileged intent — enable "Server Members Intent" in
-      // Discord Developer Portal (discord.com/developers → your app → Bot) then
-      // uncomment the line below for auto raid detection to work:
+      GatewayIntentBits.GuildModeration, // for mass-ban detection (not privileged)
+      // GuildMembers is privileged — enable "Server Members Intent" in Discord Developer
+      // Portal (discord.com/developers → your app → Bot) then uncomment for:
+      // mass-join, mass-kick, and mass-role-removal detection
       // GatewayIntentBits.GuildMembers,
     ],
   });
@@ -902,8 +912,31 @@ export async function startBot() {
     }
   });
 
+  // Anti-raid: mass join (requires GuildMembers privileged intent)
   client.on("guildMemberAdd", (member) => {
     handleMemberJoin(client, member);
+  });
+
+  // Anti-raid: mass channel deletion (Guilds intent — active now)
+  client.on("channelDelete", (channel) => {
+    handleChannelDelete(client, channel);
+  });
+
+  // Anti-raid: mass ban (GuildModeration intent — active now)
+  client.on("guildBanAdd", (ban) => {
+    handleBanAdd(client, ban);
+  });
+
+  // Anti-raid: mass kick (requires GuildMembers privileged intent)
+  client.on("guildMemberRemove", (member) => {
+    handleMemberRemove(client, member).catch((err) =>
+      logger.error({ err }, "handleMemberRemove failed"),
+    );
+  });
+
+  // Anti-raid: mass role removal (requires GuildMembers privileged intent)
+  client.on("guildMemberUpdate", (oldMember, newMember) => {
+    handleMemberUpdate(client, oldMember, newMember);
   });
 
   client.on("interactionCreate", async (interaction) => {
