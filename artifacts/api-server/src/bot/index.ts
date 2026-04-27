@@ -576,17 +576,6 @@ async function handleApproveVerify(interaction: ButtonInteraction, discordUserId
   // Remove from pending
   await db.delete(pendingVerificationsTable).where(eq(pendingVerificationsTable.discordUserId, discordUserId));
 
-  // Log approval to webhook
-  await logVerificationApproved(
-    discordUserId,
-    pending.discordUsername,
-    member.user.displayAvatarURL({ size: 128 }),
-    pending.iqbrokerId,
-    pending.email,
-    uniqueCode,
-    `<@${interaction.user.id}> (${interaction.user.tag})`,
-  );
-
   // DM the user
   try {
     await member.send(
@@ -600,15 +589,35 @@ async function handleApproveVerify(interaction: ButtonInteraction, discordUserId
     logger.warn({ discordUserId }, "Could not DM user after approval — DMs may be disabled");
   }
 
+  // Delete the original pending message and post the result embed in the same channel
+  const approvedEmbed = new EmbedBuilder()
+    .setTitle("✅ Verification Approved")
+    .setColor(0x57f287)
+    .setThumbnail(member.user.displayAvatarURL({ size: 128 }))
+    .addFields(
+      { name: "Discord User", value: `<@${discordUserId}> (${pending.discordUsername})`, inline: false },
+      { name: "Approved By", value: `<@${interaction.user.id}> (${interaction.user.tag})`, inline: true },
+      { name: "IQbroker Account ID", value: `||${pending.iqbrokerId}||`, inline: true },
+      { name: "Email", value: `||${pending.email}||`, inline: true },
+      { name: "Unique Code", value: `||${uniqueCode}||`, inline: true },
+    )
+    .setFooter({ text: "IQbroker Verification System" })
+    .setTimestamp();
+
+  try {
+    await interaction.message.delete();
+  } catch {
+    logger.warn({ discordUserId }, "Could not delete original pending verification message");
+  }
+
+  try {
+    await interaction.message.channel.send({ embeds: [approvedEmbed] });
+  } catch {
+    logger.warn({ discordUserId }, "Could not send approval result embed to log channel");
+  }
+
   logger.info({ discordUserId, approvedBy: interaction.user.id }, "Verification approved");
   await interaction.editReply(`<@${discordUserId}> has been approved and verified!`);
-
-  // Update the original webhook message to disable buttons
-  try {
-    await interaction.message.edit({ components: [] });
-  } catch {
-    // ignore if webhook message can't be edited
-  }
 }
 
 async function handleDenyVerify(interaction: ButtonInteraction, discordUserId: string) {
@@ -648,22 +657,33 @@ async function handleDenyVerify(interaction: ButtonInteraction, discordUserId: s
   // Remove from pending
   await db.delete(pendingVerificationsTable).where(eq(pendingVerificationsTable.discordUserId, discordUserId));
 
-  // Log denial to webhook
-  await logVerificationDenied(
-    discordUserId,
-    pending.discordUsername,
-    `<@${interaction.user.id}> (${interaction.user.tag})`,
-  );
+  // Delete the original pending message and post the result embed in the same channel
+  const deniedEmbed = new EmbedBuilder()
+    .setTitle("❌ Verification Denied")
+    .setColor(0xed4245)
+    .addFields(
+      { name: "Discord User", value: `<@${discordUserId}> (${pending.discordUsername})`, inline: false },
+      { name: "Denied By", value: `<@${interaction.user.id}> (${interaction.user.tag})`, inline: true },
+      { name: "IQbroker Account ID", value: `||${pending.iqbrokerId}||`, inline: true },
+      { name: "Email", value: `||${pending.email}||`, inline: true },
+    )
+    .setFooter({ text: "IQbroker Verification System" })
+    .setTimestamp();
+
+  try {
+    await interaction.message.delete();
+  } catch {
+    logger.warn({ discordUserId }, "Could not delete original pending verification message");
+  }
+
+  try {
+    await interaction.message.channel.send({ embeds: [deniedEmbed] });
+  } catch {
+    logger.warn({ discordUserId }, "Could not send denial result embed to log channel");
+  }
 
   logger.info({ discordUserId, deniedBy: interaction.user.id }, "Verification denied");
   await interaction.editReply(`<@${discordUserId}>'s verification request has been denied.`);
-
-  // Disable buttons on original webhook message
-  try {
-    await interaction.message.edit({ components: [] });
-  } catch {
-    // ignore
-  }
 }
 
 async function handleCheckUser(interaction: ChatInputCommandInteraction) {
