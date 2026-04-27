@@ -380,7 +380,7 @@ export async function handleDiscohookCommand(interaction: ChatInputCommandIntera
   const urlInput = new TextInputBuilder()
     .setCustomId("discohook_url")
     .setLabel("Discohook Share URL")
-    .setPlaceholder("https://discohook.app/?share=xxxxxx\n\nNote: files must be uploaded to Discohook's CDN first, then re-share.")
+    .setPlaceholder("https://discohook.app/?share=xxxxxx")
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true);
 
