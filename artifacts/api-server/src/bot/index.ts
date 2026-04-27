@@ -650,12 +650,14 @@ async function handleDenyVerify(interaction: ButtonInteraction, discordUserId: s
 
   const guild = interaction.guild;
 
-  // Remove Pending Evaluation role
+  // Remove Pending Evaluation role, restore Unverified
   if (guild) {
     const member = await guild.members.fetch(discordUserId).catch(() => null);
     if (member) {
       const pendingRole = guild.roles.cache.find((r) => r.name === PENDING_ROLE_NAME);
       if (pendingRole) await member.roles.remove(pendingRole).catch(() => {});
+      const unverifiedRole = await getOrCreateRole(guild, UNVERIFIED_ROLE_NAME, 0x99aab5);
+      await member.roles.add(unverifiedRole).catch(() => {});
 
       // DM the user
       try {
@@ -754,14 +756,21 @@ async function handleUnverify(interaction: ChatInputCommandInteraction) {
     if (interaction.guild) {
       const member = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
       if (member) {
-        const role = interaction.guild.roles.cache.find((r) => r.name === VERIFIED_ROLE_NAME);
-        if (role) await member.roles.remove(role).catch(() => {});
+        const verifiedRole = interaction.guild.roles.cache.find((r) => r.name === VERIFIED_ROLE_NAME);
+        const smartTradesRole = interaction.guild.roles.cache.get(SMART_TRADES_ROLE_ID);
+        const unverifiedRole = await getOrCreateRole(interaction.guild, UNVERIFIED_ROLE_NAME, 0x99aab5);
+
+        const rolesToRemove = [verifiedRole, smartTradesRole].filter(Boolean);
+        for (const role of rolesToRemove) {
+          await member.roles.remove(role!).catch(() => {});
+        }
+        await member.roles.add(unverifiedRole).catch(() => {});
       }
     }
 
     logger.info({ targetUserId: targetUser.id }, "User unverified");
     await interaction.editReply(
-      `<@${targetUser.id}> has been unverified and their **${VERIFIED_ROLE_NAME}** role has been removed.`,
+      `<@${targetUser.id}> has been unverified — **${VERIFIED_ROLE_NAME}** and **Smart Traders** roles removed, **${UNVERIFIED_ROLE_NAME}** role applied.`,
     );
     return;
   }
