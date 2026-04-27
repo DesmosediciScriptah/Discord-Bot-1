@@ -1,11 +1,13 @@
 import {
   AuditLogEvent,
+  PermissionFlagsBits,
   type Channel,
   type Client,
   type GuildMember,
   type PartialGuildMember,
   type GuildBan,
   type PartialGuildBan,
+  type Role,
   type TextChannel,
   EmbedBuilder,
   VerificationLevel,
@@ -260,4 +262,93 @@ export function handleMemberUpdate(
       true,
     );
   }
+}
+
+// ─── Dangerous permission flags to watch ──────────────────────────────────────
+
+function getDangerousPermNames(role: Role): string[] {
+  const names: string[] = [];
+  if (role.permissions.has(PermissionFlagsBits.Administrator)) names.push("Administrator");
+  if (role.permissions.has(PermissionFlagsBits.ManageGuild)) names.push("Manage Server");
+  if (role.permissions.has(PermissionFlagsBits.ManageRoles)) names.push("Manage Roles");
+  if (role.permissions.has(PermissionFlagsBits.ManageChannels)) names.push("Manage Channels");
+  if (role.permissions.has(PermissionFlagsBits.BanMembers)) names.push("Ban Members");
+  if (role.permissions.has(PermissionFlagsBits.KickMembers)) names.push("Kick Members");
+  if (role.permissions.has(PermissionFlagsBits.ManageWebhooks)) names.push("Manage Webhooks");
+  if (role.permissions.has(PermissionFlagsBits.ManageNicknames)) names.push("Manage Nicknames");
+  if (role.permissions.has(PermissionFlagsBits.MentionEveryone)) names.push("Mention Everyone");
+  return names;
+}
+
+const roleCreateLog = new Map<string, number[]>();
+
+/** Requires: GatewayIntentBits.Guilds (already enabled — active now) */
+export async function handleRoleCreate(client: Client, role: Role): Promise<void> {
+  const guildId = role.guild.id;
+  const dangerousPerms = getDangerousPermNames(role);
+  const hasDanger = dangerousPerms.length > 0;
+
+  // Always alert immediately for dangerous permission roles
+  if (hasDanger) {
+    let createdBy = "Unknown";
+    try {
+      const logs = await role.guild.fetchAuditLogs({ type: AuditLogEvent.RoleCreate, limit: 3 });
+      const entry = logs.entries.find(
+        (e) => (e.target as Role | null)?.id === role.id && Date.now() - e.createdTimestamp < 10_000,
+      );
+      if (entry?.executor) {
+        createdBy = `<@${entry.executor.id}> (${entry.executor.tag})`;
+      }
+    } catch { /* audit log unavailable */ }
+
+    const permList = dangerousPerms.map((p) => `\`${p}\``).join(", ");
+    maybeLockdown(
+      client,
+      guildId,
+      `⚠️ **Unauthorized role creation!**\n\n**Role:** ${role.name}\n**Created by:** ${createdBy}\n**Dangerous permissions:** ${permList}\n\n🔒 Server locked down automatically.`,
+      true,
+    );
+    logger.warn({ guildId, roleName: role.name, dangerousPerms }, "Dangerous role created");
+    return;
+  }
+
+  // For non-dangerous roles, flag if many are created rapidly (3 in 10s)
+  const count = track(roleCreateLog, guildId, 10_000);
+  if (count >= 3) {
+    maybeLockdown(
+      client,
+      guildId,
+      `⚠️ **Mass role creation detected** — ${count} roles created in 10s.\n🔒 Server locked down automatically.`,
+      true,
+    );
+    logger.warn({ guildId, count }, "Mass role creation");
+  }
+}
+
+/** Requires: GatewayIntentBits.GuildMembers (privileged) */
+export async function handleBotAdd(client: Client, member: GuildMember): Promise<void> {
+  if (!member.user.bot) return;
+
+  const guildId = member.guild.id;
+
+  // Find who authorized the bot via audit log
+  let authorizedBy = "Unknown";
+  try {
+    const logs = await member.guild.fetchAuditLogs({ type: AuditLogEvent.BotAdd, limit: 3 });
+    const entry = logs.entries.find(
+      (e) => (e.target as GuildMember | null)?.id === member.id && Date.now() - e.createdTimestamp < 15_000,
+    );
+    if (entry?.executor) {
+      authorizedBy = `<@${entry.executor.id}> (${entry.executor.tag})`;
+    }
+  } catch { /* audit log unavailable */ }
+
+  // Always alert — every bot addition is noteworthy
+  await sendRaidAlert(
+    client,
+    guildId,
+    `🤖 **New bot added to the server!**\n\n**Bot:** ${member.user.tag} (<@${member.user.id}>)\n**Authorized by:** ${authorizedBy}\n\nIf this was not intentional, remove the bot immediately and check admin accounts.`,
+  );
+
+  logger.warn({ guildId, botTag: member.user.tag, botId: member.user.id, authorizedBy }, "Bot added to server");
 }

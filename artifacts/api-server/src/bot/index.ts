@@ -62,6 +62,8 @@ import {
   handleBanAdd,
   handleMemberRemove,
   handleMemberUpdate,
+  handleRoleCreate,
+  handleBotAdd,
 } from "./antiraid";
 
 const VERIFIED_ROLE_NAME = "Verified";
@@ -912,9 +914,22 @@ export async function startBot() {
     }
   });
 
-  // Anti-raid: mass join (requires GuildMembers privileged intent)
+  // Anti-raid: mass join + bot addition (requires GuildMembers privileged intent)
   client.on("guildMemberAdd", (member) => {
-    handleMemberJoin(client, member);
+    if (member.user.bot) {
+      handleBotAdd(client, member as import("discord.js").GuildMember).catch((err) =>
+        logger.error({ err }, "handleBotAdd failed"),
+      );
+    } else {
+      handleMemberJoin(client, member);
+    }
+  });
+
+  // Anti-raid: unauthorized role creation (Guilds intent — active now)
+  client.on("roleCreate", (role) => {
+    handleRoleCreate(client, role).catch((err) =>
+      logger.error({ err }, "handleRoleCreate failed"),
+    );
   });
 
   // Anti-raid: mass channel deletion (Guilds intent — active now)
