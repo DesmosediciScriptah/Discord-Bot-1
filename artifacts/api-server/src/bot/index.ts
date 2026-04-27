@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  ActivityType,
   ButtonBuilder,
   ButtonStyle,
   Client,
@@ -52,6 +53,7 @@ import {
   buildEmbeds,
   type DiscohookEmbed,
 } from "./announce";
+import { lockdownGuild, unlockGuild, isLocked, handleMemberJoin } from "./antiraid";
 
 const VERIFIED_ROLE_NAME = "Verified";
 const PENDING_ROLE_NAME = "Pending Evaluation";
@@ -268,6 +270,46 @@ const commands = [
     }
     return cmd;
   })(),
+
+  new SlashCommandBuilder()
+    .setName("lockdown")
+    .setDescription("[Admin] Manually enable or disable server lockdown mode")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((sub) =>
+      sub.setName("on").setDescription("Lock the server — raises verification level to VERY HIGH"),
+    )
+    .addSubcommand((sub) =>
+      sub.setName("off").setDescription("Unlock the server — restores original verification level"),
+    ),
+
+  new SlashCommandBuilder()
+    .setName("status")
+    .setDescription("[Admin] Manage the bot's activity status")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((sub) =>
+      sub
+        .setName("set")
+        .setDescription("Set the bot's activity status")
+        .addStringOption((opt) =>
+          opt
+            .setName("type")
+            .setDescription("Activity type")
+            .setRequired(true)
+            .addChoices(
+              { name: "Playing", value: "playing" },
+              { name: "Watching", value: "watching" },
+              { name: "Listening to", value: "listening" },
+              { name: "Streaming", value: "streaming" },
+              { name: "Competing in", value: "competing" },
+            ),
+        )
+        .addStringOption((opt) =>
+          opt.setName("text").setDescription("Activity text to display").setRequired(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub.setName("clear").setDescription("Clear the bot's activity status"),
+    ),
 ];
 
 // ─── Verify Panel ─────────────────────────────────────────────────────────────
@@ -713,6 +755,85 @@ async function handleUnverify(interaction: ChatInputCommandInteraction) {
   await interaction.editReply(`<@${targetUser.id}> is not verified, nothing to remove.`);
 }
 
+// ─── Lockdown Command ──────────────────────────────────────────────────────────
+
+async function handleLockdownCommand(interaction: ChatInputCommandInteraction, client: Client) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  if (!interaction.guild) {
+    await interaction.editReply("This command can only be used in a server.");
+    return;
+  }
+
+  const sub = interaction.options.getSubcommand();
+
+  if (sub === "on") {
+    if (isLocked(interaction.guild.id)) {
+      await interaction.editReply("⚠️ The server is already in lockdown mode.");
+      return;
+    }
+    const success = await lockdownGuild(client, interaction.guild.id, `Manual lockdown by ${interaction.user.tag}`);
+    await interaction.editReply(
+      success
+        ? "🔒 **Server locked down.** Verification level raised to VERY HIGH. Auto-unlocks in 5 minutes."
+        : "❌ Failed to lock down the server. Make sure the bot has **Manage Server** permission.",
+    );
+    return;
+  }
+
+  if (sub === "off") {
+    if (!isLocked(interaction.guild.id)) {
+      await interaction.editReply("⚠️ The server is not currently in lockdown.");
+      return;
+    }
+    const success = await unlockGuild(client, interaction.guild.id, `Manual unlock by ${interaction.user.tag}`);
+    await interaction.editReply(
+      success
+        ? "🔓 **Server unlocked.** Verification level restored."
+        : "❌ Failed to unlock the server.",
+    );
+    return;
+  }
+}
+
+// ─── Status Command ────────────────────────────────────────────────────────────
+
+const ACTIVITY_TYPE_MAP: Record<string, ActivityType> = {
+  playing: ActivityType.Playing,
+  watching: ActivityType.Watching,
+  listening: ActivityType.Listening,
+  streaming: ActivityType.Streaming,
+  competing: ActivityType.Competing,
+};
+
+async function handleStatusCommand(interaction: ChatInputCommandInteraction, client: Client) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const sub = interaction.options.getSubcommand();
+
+  if (sub === "set") {
+    const typeKey = interaction.options.getString("type", true);
+    const text = interaction.options.getString("text", true);
+    const activityType = ACTIVITY_TYPE_MAP[typeKey] ?? ActivityType.Playing;
+
+    client.user?.setPresence({
+      activities: [{ name: text, type: activityType }],
+      status: "online",
+    });
+
+    const label = typeKey.charAt(0).toUpperCase() + typeKey.slice(1);
+    await interaction.editReply(`✅ Bot status set to **${label}** \`${text}\``);
+    logger.info({ typeKey, text }, "Bot status updated");
+    return;
+  }
+
+  if (sub === "clear") {
+    client.user?.setPresence({ activities: [], status: "online" });
+    await interaction.editReply("✅ Bot status cleared.");
+    logger.info("Bot status cleared");
+    return;
+  }
+}
+
 export async function startBot() {
   const token = process.env["DISCORD_BOT_TOKEN"];
   if (!token) {
@@ -737,7 +858,13 @@ export async function startBot() {
   const rest = new REST({ version: "10" }).setToken(token);
 
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds],
+    intents: [
+      GatewayIntentBits.Guilds,
+      // GuildMembers is a privileged intent — enable "Server Members Intent" in
+      // Discord Developer Portal (discord.com/developers → your app → Bot) then
+      // uncomment the line below for auto raid detection to work:
+      // GatewayIntentBits.GuildMembers,
+    ],
   });
 
   client.on("clientReady", async () => {
@@ -753,6 +880,10 @@ export async function startBot() {
         logger.error({ err, guildId: guild.id }, "Failed to register slash commands for guild");
       }
     }
+  });
+
+  client.on("guildMemberAdd", (member) => {
+    handleMemberJoin(client, member);
   });
 
   client.on("interactionCreate", async (interaction) => {
@@ -789,6 +920,12 @@ export async function startBot() {
             break;
           case "sendfiles":
             await handleSendFilesCommand(interaction);
+            break;
+          case "lockdown":
+            await handleLockdownCommand(interaction, client);
+            break;
+          case "status":
+            await handleStatusCommand(interaction, client);
             break;
         }
         return;
