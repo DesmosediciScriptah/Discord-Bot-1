@@ -943,12 +943,16 @@ export async function startBot() {
 
   // Anti-raid: mass channel deletion (Guilds intent — active now)
   client.on("channelDelete", (channel) => {
-    handleChannelDelete(client, channel);
+    handleChannelDelete(client, channel).catch((err) =>
+      logger.error({ err }, "handleChannelDelete failed"),
+    );
   });
 
   // Anti-raid: mass ban (GuildModeration intent — active now)
   client.on("guildBanAdd", (ban) => {
-    handleBanAdd(client, ban);
+    handleBanAdd(client, ban).catch((err) =>
+      logger.error({ err }, "handleBanAdd failed"),
+    );
   });
 
   // Anti-raid: mass kick (requires GuildMembers privileged intent)
@@ -960,7 +964,9 @@ export async function startBot() {
 
   // Anti-raid: mass role removal (requires GuildMembers privileged intent)
   client.on("guildMemberUpdate", (oldMember, newMember) => {
-    handleMemberUpdate(client, oldMember, newMember);
+    handleMemberUpdate(client, oldMember, newMember).catch((err) =>
+      logger.error({ err }, "handleMemberUpdate failed"),
+    );
   });
 
   client.on("interactionCreate", async (interaction) => {

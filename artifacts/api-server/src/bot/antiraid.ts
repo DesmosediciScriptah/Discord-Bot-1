@@ -14,6 +14,12 @@ import {
 } from "discord.js";
 import { logger } from "../lib/logger";
 
+// ─── Trusted users (bypass all anti-raid tracking & alerts) ───────────────────
+const TRUSTED_USER_IDS = new Set([
+  "1203145542113431703",
+  "710145569410121799",
+]);
+
 // ─── Thresholds ────────────────────────────────────────────────────────────────
 const JOIN_THRESHOLD = 5;
 const JOIN_WINDOW_MS = 10_000;
@@ -65,6 +71,25 @@ async function sendRaidAlert(client: Client, guildId: string, description: strin
     .setColor(0xed4245)
     .setTimestamp();
   await (channel as TextChannel).send({ embeds: [embed] }).catch(() => {});
+}
+
+async function getRecentExecutorId(
+  guild: import("discord.js").Guild,
+  type: AuditLogEvent,
+  targetId?: string,
+  withinMs = 8_000,
+): Promise<string | null> {
+  try {
+    const logs = await guild.fetchAuditLogs({ type, limit: 5 });
+    const entry = logs.entries.find((e) => {
+      if (Date.now() - e.createdTimestamp > withinMs) return false;
+      if (targetId && (e.target as { id?: string } | null)?.id !== targetId) return false;
+      return true;
+    });
+    return entry?.executor?.id ?? null;
+  } catch {
+    return null;
+  }
 }
 
 // ─── Lockdown ──────────────────────────────────────────────────────────────────
@@ -172,9 +197,15 @@ export function handleMemberJoin(client: Client, member: GuildMember): void {
 }
 
 /** Requires: GatewayIntentBits.Guilds (already enabled) */
-export function handleChannelDelete(client: Client, channel: Channel): void {
+export async function handleChannelDelete(client: Client, channel: Channel): Promise<void> {
   if (!("guild" in channel) || !channel.guild) return;
-  const guildId = channel.guild.id;
+  const guild = channel.guild;
+  const executorId = await getRecentExecutorId(guild, AuditLogEvent.ChannelDelete, channel.id);
+  if (executorId && TRUSTED_USER_IDS.has(executorId)) {
+    logger.debug({ guildId: guild.id, executorId }, "Channel delete by trusted user — skipped");
+    return;
+  }
+  const guildId = guild.id;
   const count = track(deleteLog, guildId, DELETE_WINDOW_MS);
   logger.debug({ guildId, count }, "Channel delete tracked");
 
@@ -189,7 +220,12 @@ export function handleChannelDelete(client: Client, channel: Channel): void {
 }
 
 /** Requires: GatewayIntentBits.GuildModeration (not privileged) */
-export function handleBanAdd(client: Client, ban: GuildBan | PartialGuildBan): void {
+export async function handleBanAdd(client: Client, ban: GuildBan | PartialGuildBan): Promise<void> {
+  const executorId = await getRecentExecutorId(ban.guild, AuditLogEvent.MemberBanAdd, ban.user?.id);
+  if (executorId && TRUSTED_USER_IDS.has(executorId)) {
+    logger.debug({ guildId: ban.guild.id, executorId }, "Ban by trusted user — skipped");
+    return;
+  }
   const guildId = ban.guild.id;
   const count = track(banLog, guildId, BAN_WINDOW_MS);
   logger.debug({ guildId, count }, "Ban tracked");
@@ -212,6 +248,7 @@ export async function handleMemberRemove(
   const guild = member.guild;
 
   // Check audit log to confirm this was a kick, not a voluntary leave
+  let kickExecutorId: string | null = null;
   try {
     const auditLogs = await guild.fetchAuditLogs({ type: AuditLogEvent.MemberKick, limit: 3 });
     const kicked = auditLogs.entries.find(
@@ -219,8 +256,13 @@ export async function handleMemberRemove(
         entry.target?.id === member.id && Date.now() - entry.createdTimestamp < 5_000,
     );
     if (!kicked) return; // voluntary leave — ignore
+    kickExecutorId = kicked.executor?.id ?? null;
   } catch {
     return; // can't read audit log — skip to avoid false positives
+  }
+  if (kickExecutorId && TRUSTED_USER_IDS.has(kickExecutorId)) {
+    logger.debug({ guildId: guild.id, kickExecutorId }, "Kick by trusted user — skipped");
+    return;
   }
 
   const guildId = guild.id;
@@ -238,17 +280,23 @@ export async function handleMemberRemove(
 }
 
 /** Requires: GatewayIntentBits.GuildMembers (privileged) */
-export function handleMemberUpdate(
+export async function handleMemberUpdate(
   client: Client,
   oldMember: GuildMember | PartialGuildMember,
   newMember: GuildMember | PartialGuildMember,
-): void {
+): Promise<void> {
   if (!oldMember.roles || !newMember.roles) return;
 
   const removedRoles = oldMember.roles.cache.filter(
     (role) => !newMember.roles.cache.has(role.id),
   );
   if (removedRoles.size === 0) return;
+
+  const executorId = await getRecentExecutorId(newMember.guild, AuditLogEvent.MemberRoleUpdate, newMember.id);
+  if (executorId && TRUSTED_USER_IDS.has(executorId)) {
+    logger.debug({ guildId: newMember.guild.id, executorId }, "Role strip by trusted user — skipped");
+    return;
+  }
 
   const guildId = newMember.guild.id;
   const count = track(roleStripLog, guildId, ROLE_STRIP_WINDOW_MS);
@@ -285,22 +333,20 @@ const roleCreateLog = new Map<string, number[]>();
 /** Requires: GatewayIntentBits.Guilds (already enabled — active now) */
 export async function handleRoleCreate(client: Client, role: Role): Promise<void> {
   const guildId = role.guild.id;
+
+  // Check executor first — skip entirely for trusted users
+  const executorId = await getRecentExecutorId(role.guild, AuditLogEvent.RoleCreate, role.id, 10_000);
+  if (executorId && TRUSTED_USER_IDS.has(executorId)) {
+    logger.debug({ guildId, executorId }, "Role create by trusted user — skipped");
+    return;
+  }
+
   const dangerousPerms = getDangerousPermNames(role);
   const hasDanger = dangerousPerms.length > 0;
 
   // Always alert immediately for dangerous permission roles
   if (hasDanger) {
-    let createdBy = "Unknown";
-    try {
-      const logs = await role.guild.fetchAuditLogs({ type: AuditLogEvent.RoleCreate, limit: 3 });
-      const entry = logs.entries.find(
-        (e) => (e.target as Role | null)?.id === role.id && Date.now() - e.createdTimestamp < 10_000,
-      );
-      if (entry?.executor) {
-        createdBy = `<@${entry.executor.id}> (${entry.executor.tag})`;
-      }
-    } catch { /* audit log unavailable */ }
-
+    const createdBy = executorId ? `<@${executorId}>` : "Unknown";
     const permList = dangerousPerms.map((p) => `\`${p}\``).join(", ");
     maybeLockdown(
       client,
@@ -343,7 +389,16 @@ export async function handleBotAdd(client: Client, member: GuildMember): Promise
     }
   } catch { /* audit log unavailable */ }
 
-  // Always alert — every bot addition is noteworthy
+  // Skip alert if a trusted user authorized the bot
+  if (authorizedBy !== "Unknown") {
+    const authId = authorizedBy.match(/<@(\d+)>/)?.[1];
+    if (authId && TRUSTED_USER_IDS.has(authId)) {
+      logger.debug({ guildId, botTag: member.user.tag, authId }, "Bot added by trusted user — skipped");
+      return;
+    }
+  }
+
+  // Alert for all other bot additions
   await sendRaidAlert(
     client,
     guildId,
