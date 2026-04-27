@@ -66,8 +66,9 @@ import {
   handleBotAdd,
 } from "./antiraid";
 
-const VERIFIED_ROLE_NAME = "Verified";
+const UNVERIFIED_ROLE_NAME = "Unverified";
 const PENDING_ROLE_NAME = "Pending Evaluation";
+const VERIFIED_ROLE_NAME = "Verified";
 const SMART_TRADES_ROLE_ID = "1496721887949094982";
 
 const APPROVE_BTN_PREFIX = "approve_verify_";
@@ -500,7 +501,10 @@ async function processVerification(
 
   const member = interaction.member as GuildMember;
   const pendingRole = await getOrCreateRole(interaction.guild, PENDING_ROLE_NAME, 0xffa500);
+  const unverifiedRole = interaction.guild.roles.cache.find((r) => r.name === UNVERIFIED_ROLE_NAME);
+
   await member.roles.add(pendingRole);
+  if (unverifiedRole) await member.roles.remove(unverifiedRole).catch(() => {});
 
   await db.insert(pendingVerificationsTable).values({
     discordUserId,
@@ -892,9 +896,9 @@ export async function startBot() {
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildModeration, // for mass-ban detection (not privileged)
-      // GuildMembers is privileged — enable "Server Members Intent" in Discord Developer
-      // Portal (discord.com/developers → your app → Bot) then uncomment for:
-      // mass-join, mass-kick, and mass-role-removal detection
+      // ⚠️ REQUIRES "Server Members Intent" to be enabled in Discord Developer Portal first:
+      // discord.com/developers → your app → Bot → Privileged Gateway Intents → Server Members Intent
+      // Once enabled there, uncomment the line below and restart:
       // GatewayIntentBits.GuildMembers,
     ],
   });
@@ -914,15 +918,22 @@ export async function startBot() {
     }
   });
 
-  // Anti-raid: mass join + bot addition (requires GuildMembers privileged intent)
+  // New member join: assign Unverified role + anti-raid tracking
   client.on("guildMemberAdd", (member) => {
     if (member.user.bot) {
       handleBotAdd(client, member as import("discord.js").GuildMember).catch((err) =>
         logger.error({ err }, "handleBotAdd failed"),
       );
-    } else {
-      handleMemberJoin(client, member);
+      return;
     }
+
+    // Anti-raid join tracking
+    handleMemberJoin(client, member);
+
+    // Assign Unverified role to all new human members
+    getOrCreateRole(member.guild, UNVERIFIED_ROLE_NAME, 0x99aab5)
+      .then((role) => member.roles.add(role))
+      .catch((err) => logger.error({ err, userId: member.id }, "Failed to assign Unverified role on join"));
   });
 
   // Anti-raid: unauthorized role creation (Guilds intent — active now)
