@@ -65,6 +65,12 @@ import {
   handleRoleCreate,
   handleBotAdd,
 } from "./antiraid";
+import {
+  playMusicCommand,
+  stopMusicCommand,
+  handlePlayMusic,
+  handleStopMusic,
+} from "./music";
 
 const UNVERIFIED_ROLE_NAME = "Unverified";
 const PENDING_ROLE_NAME = "Pending Evaluation";
@@ -322,6 +328,9 @@ const commands = [
     .addSubcommand((sub) =>
       sub.setName("clear").setDescription("Clear the bot's activity status"),
     ),
+
+  playMusicCommand,
+  stopMusicCommand,
 ];
 
 // ─── Verify Panel ─────────────────────────────────────────────────────────────
@@ -907,6 +916,7 @@ export async function startBot() {
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildModeration, // for mass-ban detection
       GatewayIntentBits.GuildMembers,   // privileged — Server Members Intent enabled in Developer Portal
+      GatewayIntentBits.GuildVoiceStates, // for voice channel support
     ],
   });
 
@@ -1018,6 +1028,12 @@ export async function startBot() {
             break;
           case "status":
             await handleStatusCommand(interaction, client);
+            break;
+          case "playmusic":
+            await handlePlayMusic(interaction);
+            break;
+          case "stopmusic":
+            await handleStopMusic(interaction);
             break;
         }
         return;
