@@ -46,6 +46,7 @@ import {
   handleEmbedCommand,
   handleEmbedModal,
   handleDiscohookCommand,
+  handleDiscohookFallbackModal,
   handleSendFilesCommand,
   resolveDiscohookUrl,
   buildEmbeds,
@@ -1092,6 +1093,10 @@ export async function startBot() {
         }
         if (interaction.customId === EMBED_MODAL_ID) {
           await handleEmbedModal(interaction);
+          return;
+        }
+        if (interaction.customId === "discohook_modal_fallback") {
+          await handleDiscohookFallbackModal(interaction);
           return;
         }
       }
