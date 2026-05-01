@@ -356,14 +356,24 @@ export function buildEmbeds(raw: DiscohookEmbed[], attachmentMap: Map<string, st
       hasContent = true;
     }
 
-    // Only set image/thumbnail if they resolve to a real URL (not unresolved attachment:// refs)
+    // Set image/thumbnail: accept attachment:// refs only when we actually have the file in the map
     if (e.image?.url) {
-      const resolved = resolveAttachmentUrl(e.image.url, attachmentMap);
-      if (!resolved.startsWith("attachment://")) { embed.setImage(resolved); hasContent = true; }
+      if (e.image.url.startsWith("attachment://")) {
+        const filename = e.image.url.slice("attachment://".length);
+        const resolved = attachmentMap.get(filename);
+        if (resolved) { embed.setImage(resolved); hasContent = true; }
+      } else {
+        embed.setImage(e.image.url); hasContent = true;
+      }
     }
     if (e.thumbnail?.url) {
-      const resolved = resolveAttachmentUrl(e.thumbnail.url, attachmentMap);
-      if (!resolved.startsWith("attachment://")) { embed.setThumbnail(resolved); hasContent = true; }
+      if (e.thumbnail.url.startsWith("attachment://")) {
+        const filename = e.thumbnail.url.slice("attachment://".length);
+        const resolved = attachmentMap.get(filename);
+        if (resolved) { embed.setThumbnail(resolved); hasContent = true; }
+      } else {
+        embed.setThumbnail(e.thumbnail.url); hasContent = true;
+      }
     }
 
     // Skip embeds that have no actual content (e.g. image-only embeds with unresolvable local files)
@@ -426,10 +436,11 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
     const rawContent = msg.data.content;
     const content = typeof rawContent === "string" && rawContent.trim() ? rawContent.trim() : undefined;
     // Build Discord attachments from Discohook attachment URLs.
-    // URL can be in att.url directly, or in msg.reference keyed by attachment id.
+    // Files can live in msg.data.attachments OR only in msg.reference (keyed by id/filename).
     const attachmentMap = new Map<string, string>();
     const rawAttachments = msg.data.attachments ?? [];
-    logger.info({ attachmentCount: rawAttachments.length, raw: JSON.stringify(rawAttachments) }, "Discohook attachments raw");
+    const reference = msg.reference ?? {};
+    logger.info({ attachmentCount: rawAttachments.length, referenceKeys: Object.keys(reference), raw: JSON.stringify(rawAttachments) }, "Discohook attachments raw");
 
     const MIME_EXT: Record<string, string> = {
       "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg",
@@ -449,45 +460,67 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
       "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav",
     };
 
-    // Fetch all attachments in parallel for speed
+    // Build a deduplicated map of CDN URL → name hints to fetch.
+    // Sources: msg.data.attachments entries AND all msg.reference values.
+    const toFetch = new Map<string, string[]>(); // cdnUrl → nameHints
+
+    const addToFetch = (cdnUrl: string, ...hints: (string | undefined | null)[]) => {
+      if (!cdnUrl?.startsWith("http")) return;
+      const existing = toFetch.get(cdnUrl);
+      const clean = hints.filter(Boolean) as string[];
+      if (existing) { clean.forEach(h => { if (!existing.includes(h)) existing.push(h); }); }
+      else toFetch.set(cdnUrl, clean);
+    };
+
+    for (const att of rawAttachments) {
+      const idKey = String(att.id ?? "");
+      const cdnUrl = (att.url?.startsWith("http") ? att.url : null)
+        ?? reference[idKey]
+        ?? (att.filename ? reference[att.filename] : undefined)
+        ?? (att.name ? reference[att.name] : undefined)
+        ?? null;
+      if (cdnUrl) addToFetch(cdnUrl, att.filename, att.name, idKey, cdnUrl.split("/").pop()?.split("?")[0]);
+      else logger.warn({ att }, "Discohook attachment has no resolvable URL, skipping");
+    }
+
+    // Also scan reference values for any CDN URLs not already covered by rawAttachments
+    for (const [refKey, refUrl] of Object.entries(reference)) {
+      if (!refUrl?.startsWith("http")) continue;
+      addToFetch(refUrl, refKey, refUrl.split("/").pop()?.split("?")[0]);
+    }
+
+    // Fetch all in parallel
     const fetchResults = await Promise.allSettled(
-      rawAttachments.map(async (att) => {
-        const idKey = String(att.id ?? "");
-        const fileUrl = att.url ?? msg.reference?.[idKey] ??
-          (att.filename ? msg.reference?.[att.filename] : undefined) ??
-          (att.name ? msg.reference?.[att.name] : undefined) ?? null;
-
-        if (!fileUrl) {
-          logger.warn({ att }, "Discohook attachment has no resolvable URL, skipping");
-          return null;
-        }
-
-        const fileRes = await fetch(fileUrl, { headers: { "User-Agent": "DiscordBot (IQbroker, 1.0)" } });
+      Array.from(toFetch.entries()).map(async ([cdnUrl, nameHints]) => {
+        const fileRes = await fetch(cdnUrl, { headers: { "User-Agent": "DiscordBot (IQbroker, 1.0)" } });
         if (!fileRes.ok) {
-          logger.warn({ status: fileRes.status, fileUrl }, "Discohook attachment fetch failed");
+          logger.warn({ status: fileRes.status, cdnUrl }, "Discohook attachment fetch failed");
           return null;
         }
-
-        let name = att.filename ?? att.name ?? fileUrl.split("/").pop()?.split("?")[0] ?? "";
         const ct = fileRes.headers.get("content-type") ?? "";
         const ctBase = ct.split(";")[0].trim().toLowerCase();
-
+        let name = nameHints.find(h => h?.includes(".")) ?? nameHints[0] ?? "";
         if (!name || !name.includes(".")) {
           const ext = MIME_EXT[ctBase] ?? "bin";
-          name = name || `file.${ext}`;
+          name = name ? `${name}.${ext}` : `file.${ext}`;
         }
-
         const buffer = Buffer.from(await fileRes.arrayBuffer());
-        logger.info({ name, fileUrl, contentType: ctBase }, "Fetched Discohook attachment");
-        return { builder: new AttachmentBuilder(buffer, { name }), name };
+        logger.info({ name, cdnUrl, contentType: ctBase }, "Fetched Discohook attachment");
+        return { builder: new AttachmentBuilder(buffer, { name }), name, nameHints };
       }),
     );
 
     const files: AttachmentBuilder[] = [];
     for (const result of fetchResults) {
       if (result.status === "fulfilled" && result.value) {
-        files.push(result.value.builder);
-        attachmentMap.set(result.value.name, `attachment://${result.value.name}`);
+        const { builder, name, nameHints } = result.value;
+        files.push(builder);
+        // Key by actual filename so embeds can resolve attachment://filename refs
+        attachmentMap.set(name, `attachment://${name}`);
+        // Also key by every name hint (id, refKey, etc.) pointing to the same file
+        for (const hint of nameHints) {
+          if (hint && !attachmentMap.has(hint)) attachmentMap.set(hint, `attachment://${name}`);
+        }
       } else if (result.status === "rejected") {
         logger.warn({ err: result.reason }, "Could not fetch Discohook attachment");
       }
