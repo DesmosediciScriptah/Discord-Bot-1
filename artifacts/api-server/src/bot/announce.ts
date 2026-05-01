@@ -373,22 +373,32 @@ export function buildEmbeds(raw: DiscohookEmbed[], attachmentMap: Map<string, st
 }
 
 export async function handleDiscohookCommand(interaction: ChatInputCommandInteraction) {
-  const modal = new ModalBuilder()
-    .setCustomId(DISCOHOOK_MODAL_ID)
-    .setTitle("Send via Discohook URL");
+  try {
+    const modal = new ModalBuilder()
+      .setCustomId(DISCOHOOK_MODAL_ID)
+      .setTitle("Send via Discohook URL");
 
-  const urlInput = new TextInputBuilder()
-    .setCustomId("discohook_url")
-    .setLabel("Discohook Share URL")
-    .setPlaceholder("https://discohook.app/?share=xxxxxx")
-    .setStyle(TextInputStyle.Paragraph)
-    .setRequired(true);
+    const urlInput = new TextInputBuilder()
+      .setCustomId("discohook_url")
+      .setLabel("Discohook Share URL")
+      .setPlaceholder("https://discohook.app/?share=xxxxxx")
+      .setStyle(TextInputStyle.Paragraph)
+      .setRequired(true);
 
-  modal.addComponents(
-    new ActionRowBuilder<TextInputBuilder>().addComponents(urlInput),
-  );
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(urlInput),
+    );
 
-  await interaction.showModal(modal);
+    await interaction.showModal(modal);
+  } catch (err) {
+    logger.error({ err }, "handleDiscohookCommand failed");
+    if (!interaction.replied && !interaction.deferred) {
+      await interaction.reply({
+        content: "Failed to open the Discohook prompt. Please try again.",
+        flags: MessageFlags.Ephemeral,
+      }).catch(() => {});
+    }
+  }
 }
 
 export async function handleDiscohookModal(interaction: ModalSubmitInteraction) {
