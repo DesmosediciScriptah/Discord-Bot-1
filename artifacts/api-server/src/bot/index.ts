@@ -40,14 +40,12 @@ import {
 import {
   SAY_MODAL_ID,
   EMBED_MODAL_ID,
-  DISCOHOOK_MODAL_ID,
   SENDFILES_SLOT_COUNT,
   handleSayCommand,
   handleSayModal,
   handleEmbedCommand,
   handleEmbedModal,
   handleDiscohookCommand,
-  handleDiscohookModal,
   handleSendFilesCommand,
   resolveDiscohookUrl,
   buildEmbeds,
@@ -228,7 +226,19 @@ const commands = [
   new SlashCommandBuilder()
     .setName("discohook")
     .setDescription("[Admin] Send a message using a Discohook share URL")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption((opt) =>
+      opt.setName("url").setDescription("Discohook share URL (discohook.app/?share=...)").setRequired(true),
+    )
+    .addAttachmentOption((opt) =>
+      opt.setName("file1").setDescription("Extra file/image to include (1 of 3)").setRequired(false),
+    )
+    .addAttachmentOption((opt) =>
+      opt.setName("file2").setDescription("Extra file/image to include (2 of 3)").setRequired(false),
+    )
+    .addAttachmentOption((opt) =>
+      opt.setName("file3").setDescription("Extra file/image to include (3 of 3)").setRequired(false),
+    ),
 
   new SlashCommandBuilder()
     .setName("ticketpanel")
@@ -1082,10 +1092,6 @@ export async function startBot() {
         }
         if (interaction.customId === EMBED_MODAL_ID) {
           await handleEmbedModal(interaction);
-          return;
-        }
-        if (interaction.customId === DISCOHOOK_MODAL_ID) {
-          await handleDiscohookModal(interaction);
           return;
         }
       }

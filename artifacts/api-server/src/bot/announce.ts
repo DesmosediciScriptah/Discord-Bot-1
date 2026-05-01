@@ -14,7 +14,6 @@ import { logger } from "../lib/logger";
 
 export const SAY_MODAL_ID = "say_modal";
 export const EMBED_MODAL_ID = "embed_modal";
-export const DISCOHOOK_MODAL_ID = "discohook_modal";
 
 // ─── /sendfiles ───────────────────────────────────────────────────────────────
 
@@ -383,44 +382,20 @@ export function buildEmbeds(raw: DiscohookEmbed[], attachmentMap: Map<string, st
 }
 
 export async function handleDiscohookCommand(interaction: ChatInputCommandInteraction) {
-  try {
-    const modal = new ModalBuilder()
-      .setCustomId(DISCOHOOK_MODAL_ID)
-      .setTitle("Send via Discohook URL");
-
-    const urlInput = new TextInputBuilder()
-      .setCustomId("discohook_url")
-      .setLabel("Discohook Share URL")
-      .setPlaceholder("https://discohook.app/?share=xxxxxx")
-      .setStyle(TextInputStyle.Paragraph)
-      .setRequired(true);
-
-    modal.addComponents(
-      new ActionRowBuilder<TextInputBuilder>().addComponents(urlInput),
-    );
-
-    await interaction.showModal(modal);
-  } catch (err) {
-    logger.error({ err }, "handleDiscohookCommand failed");
-    if (!interaction.replied && !interaction.deferred) {
-      await interaction.reply({
-        content: "Failed to open the Discohook prompt. Please try again.",
-        flags: MessageFlags.Ephemeral,
-      }).catch(() => {});
-    }
-  }
-}
-
-export async function handleDiscohookModal(interaction: ModalSubmitInteraction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const url = interaction.fields.getTextInputValue("discohook_url").trim();
+  const url = interaction.options.getString("url", true).trim();
   const channel = interaction.channel as TextChannel | null;
 
   if (!channel) {
     await interaction.editReply("Could not find the channel to send in.");
     return;
   }
+
+  // Collect any files the user attached directly to the /discohook command
+  const extraAttachments = (["file1", "file2", "file3"] as const)
+    .map((n) => interaction.options.getAttachment(n))
+    .filter(Boolean);
 
   const payload = await resolveDiscohookUrl(url);
 
@@ -431,37 +406,38 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
     return;
   }
 
+  const MIME_EXT: Record<string, string> = {
+    "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg",
+    "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg",
+    "application/pdf": "pdf",
+    "application/msword": "doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.ms-excel": "xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-powerpoint": "ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+    "text/plain": "txt", "text/html": "html", "text/csv": "csv",
+    "application/json": "json",
+    "application/zip": "zip", "application/x-zip-compressed": "zip",
+    "application/x-rar-compressed": "rar", "application/x-7z-compressed": "7z",
+    "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
+    "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav",
+  };
+
   let sent = 0;
-  for (const msg of payload.messages) {
+  for (let msgIdx = 0; msgIdx < payload.messages.length; msgIdx++) {
+    const msg = payload.messages[msgIdx];
     const rawContent = msg.data.content;
     const content = typeof rawContent === "string" && rawContent.trim() ? rawContent.trim() : undefined;
+
     // Build Discord attachments from Discohook attachment URLs.
     // Files can live in msg.data.attachments OR only in msg.reference (keyed by id/filename).
     const attachmentMap = new Map<string, string>();
     const rawAttachments = msg.data.attachments ?? [];
     const reference = msg.reference ?? {};
-    logger.info({ attachmentCount: rawAttachments.length, referenceKeys: Object.keys(reference), raw: JSON.stringify(rawAttachments) }, "Discohook attachments raw");
-
-    const MIME_EXT: Record<string, string> = {
-      "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg",
-      "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg",
-      "application/pdf": "pdf",
-      "application/msword": "doc",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-      "application/vnd.ms-excel": "xls",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-      "application/vnd.ms-powerpoint": "ppt",
-      "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
-      "text/plain": "txt", "text/html": "html", "text/csv": "csv",
-      "application/json": "json",
-      "application/zip": "zip", "application/x-zip-compressed": "zip",
-      "application/x-rar-compressed": "rar", "application/x-7z-compressed": "7z",
-      "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
-      "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav",
-    };
+    logger.info({ attachmentCount: rawAttachments.length, referenceKeys: Object.keys(reference) }, "Discohook attachments raw");
 
     // Build a deduplicated map of CDN URL → name hints to fetch.
-    // Sources: msg.data.attachments entries AND all msg.reference values.
     const toFetch = new Map<string, string[]>(); // cdnUrl → nameHints
 
     const addToFetch = (cdnUrl: string, ...hints: (string | undefined | null)[]) => {
@@ -483,13 +459,12 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
       else logger.warn({ att }, "Discohook attachment has no resolvable URL, skipping");
     }
 
-    // Also scan reference values for any CDN URLs not already covered by rawAttachments
+    // Also scan reference values for any CDN URLs not covered by rawAttachments
     for (const [refKey, refUrl] of Object.entries(reference)) {
       if (!refUrl?.startsWith("http")) continue;
       addToFetch(refUrl, refKey, refUrl.split("/").pop()?.split("?")[0]);
     }
 
-    // Fetch all in parallel
     const fetchResults = await Promise.allSettled(
       Array.from(toFetch.entries()).map(async ([cdnUrl, nameHints]) => {
         const fileRes = await fetch(cdnUrl, { headers: { "User-Agent": "DiscordBot (IQbroker, 1.0)" } });
@@ -515,9 +490,7 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
       if (result.status === "fulfilled" && result.value) {
         const { builder, name, nameHints } = result.value;
         files.push(builder);
-        // Key by actual filename so embeds can resolve attachment://filename refs
         attachmentMap.set(name, `attachment://${name}`);
-        // Also key by every name hint (id, refKey, etc.) pointing to the same file
         for (const hint of nameHints) {
           if (hint && !attachmentMap.has(hint)) attachmentMap.set(hint, `attachment://${name}`);
         }
@@ -526,8 +499,27 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
       }
     }
 
-    const embeds = buildEmbeds(msg.data.embeds ?? [], attachmentMap);
+    // For the first message, also append any files attached directly to the /discohook command
+    if (msgIdx === 0 && extraAttachments.length > 0) {
+      for (const att of extraAttachments) {
+        if (!att) continue;
+        try {
+          const res = await fetch(att.url);
+          if (res.ok) {
+            const buffer = Buffer.from(await res.arrayBuffer());
+            const name = att.name ?? "file";
+            files.push(new AttachmentBuilder(buffer, { name }));
+            logger.info({ name, url: att.url }, "Added command attachment");
+          } else {
+            logger.warn({ status: res.status, name: att.name }, "Failed to fetch command attachment");
+          }
+        } catch (err) {
+          logger.warn({ err, name: att.name }, "Error fetching command attachment");
+        }
+      }
+    }
 
+    const embeds = buildEmbeds(msg.data.embeds ?? [], attachmentMap);
     logger.info({ content, embedCount: embeds.length, fileCount: files.length }, "Discohook message data");
 
     try {
@@ -549,23 +541,17 @@ export async function handleDiscohookModal(interaction: ModalSubmitInteraction) 
   }
 
   if (sent === 0) {
-    // Build a diagnostic summary of what was actually in the share
     const diagLines: string[] = ["**Nothing was sent.** Here's what the bot found in your share:"];
     for (let i = 0; i < payload.messages.length; i++) {
       const m = payload.messages[i];
       const hasContent = typeof m.data.content === "string" && m.data.content.trim();
       const embedCount = m.data.embeds?.length ?? 0;
       const attCount = m.data.attachments?.length ?? 0;
-      diagLines.push(
-        `• Message ${i + 1}: content=${hasContent ? "✅" : "❌ (empty)"}, embeds=${embedCount}, attachments=${attCount}`,
-      );
+      diagLines.push(`• Message ${i + 1}: content=${hasContent ? "✅" : "❌ (empty)"}, embeds=${embedCount}, attachments=${attCount}`);
     }
     diagLines.push(
       "",
-      "**Why are my files missing?**",
-      "Discohook's share link only includes files that were fully uploaded to Discohook's CDN. If you added PDFs after generating the share link, or if they were only selected locally, they won't appear.",
-      "",
-      "**Fix:** In Discohook, re-upload your files to the message, then click **Share** again to get a fresh link.",
+      "**Note:** Discohook share links don't include uploaded files. Attach images directly to the `/discohook` command using the `file1`/`file2`/`file3` options.",
     );
     await interaction.editReply(diagLines.join("\n"));
     return;
