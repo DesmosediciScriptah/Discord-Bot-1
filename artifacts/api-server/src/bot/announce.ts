@@ -321,12 +321,17 @@ async function fetchDiscohookShareUrl(url: string): Promise<DiscohookPayload | n
 }
 
 export async function resolveDiscohookUrl(url: string): Promise<DiscohookPayload | null> {
-  const parsed = new URL(url);
-  if (parsed.searchParams.has("share") || parsed.pathname.includes("/go/") ||
-      parsed.hostname === "share.discohook.app") {
-    return fetchDiscohookShareUrl(url);
+  try {
+    const parsed = new URL(url);
+    if (parsed.searchParams.has("share") || parsed.pathname.includes("/go/") ||
+        parsed.hostname === "share.discohook.app") {
+      return fetchDiscohookShareUrl(url);
+    }
+    return decodeDiscohookDataUrl(url);
+  } catch (err) {
+    logger.warn({ err, url }, "resolveDiscohookUrl failed to parse URL");
+    return null;
   }
-  return decodeDiscohookDataUrl(url);
 }
 
 function resolveAttachmentUrl(url: string, attachmentMap: Map<string, string>): string {
@@ -382,35 +387,51 @@ export function buildEmbeds(raw: DiscohookEmbed[], attachmentMap: Map<string, st
 }
 
 export async function handleDiscohookCommand(interaction: ChatInputCommandInteraction) {
-  // Fallback to modal if the client is still using the old cached command definition (no url option)
-  const rawUrl = interaction.options.getString("url");
-  if (!rawUrl) {
-    const modal = new ModalBuilder()
-      .setCustomId("discohook_modal_fallback")
-      .setTitle("Send via Discohook URL");
-    modal.addComponents(
-      new ActionRowBuilder<TextInputBuilder>().addComponents(
-        new TextInputBuilder()
-          .setCustomId("discohook_url")
-          .setLabel("Discohook Share URL")
-          .setPlaceholder("https://discohook.app/?share=xxxxxx")
-          .setStyle(TextInputStyle.Paragraph)
-          .setRequired(true),
-      ),
-    );
-    await interaction.showModal(modal);
-    return;
+  logger.info({ userId: interaction.user.id, channelId: interaction.channelId }, "handleDiscohookCommand called");
+  try {
+    // Fallback to modal if the client is still using the old cached command definition (no url option)
+    const rawUrl = interaction.options.getString("url");
+    if (!rawUrl) {
+      logger.info("discohook: no url option, showing modal fallback");
+      const modal = new ModalBuilder()
+        .setCustomId("discohook_modal_fallback")
+        .setTitle("Send via Discohook URL");
+      modal.addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(
+          new TextInputBuilder()
+            .setCustomId("discohook_url")
+            .setLabel("Discohook Share URL")
+            .setPlaceholder("https://discohook.app/?share=xxxxxx")
+            .setStyle(TextInputStyle.Paragraph)
+            .setRequired(true),
+        ),
+      );
+      await interaction.showModal(modal);
+      return;
+    }
+
+    logger.info({ url: rawUrl }, "discohook: deferring reply");
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const url = rawUrl.trim();
+    const extraAttachments = (["file1", "file2", "file3"] as const)
+      .map((n) => interaction.options.getAttachment(n))
+      .filter(Boolean)
+      .map((a) => ({ url: a!.url, name: a!.name }));
+
+    await _doDiscohookSend(interaction, url, extraAttachments);
+  } catch (err) {
+    logger.error({ err }, "handleDiscohookCommand uncaught error");
+    try {
+      if (interaction.deferred || interaction.replied) {
+        await interaction.editReply("An error occurred. Please try again.");
+      } else {
+        await interaction.reply({ content: "An error occurred. Please try again.", flags: MessageFlags.Ephemeral });
+      }
+    } catch (replyErr) {
+      logger.error({ err: replyErr }, "handleDiscohookCommand failed to send error reply");
+    }
   }
-
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
-  const url = rawUrl.trim();
-  const extraAttachments = (["file1", "file2", "file3"] as const)
-    .map((n) => interaction.options.getAttachment(n))
-    .filter(Boolean)
-    .map((a) => ({ url: a!.url, name: a!.name }));
-
-  await _doDiscohookSend(interaction, url, extraAttachments);
 }
 
 export async function handleDiscohookFallbackModal(interaction: ModalSubmitInteraction) {
