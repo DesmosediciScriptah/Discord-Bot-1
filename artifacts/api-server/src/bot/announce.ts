@@ -554,23 +554,14 @@ async function _doDiscohookSend(
       }
     }
 
-    // For the first message, also append any files attached directly to the /discohook command
+    // For the first message, also append any files attached directly to the /discohook command.
+    // Pass the Discord CDN URL directly to AttachmentBuilder — no need to re-download ourselves.
     if (msgIdx === 0 && extraAttachments.length > 0) {
       for (const att of extraAttachments) {
         if (!att) continue;
-        try {
-          const res = await fetch(att.url);
-          if (res.ok) {
-            const buffer = Buffer.from(await res.arrayBuffer());
-            const name = att.name ?? "file";
-            files.push(new AttachmentBuilder(buffer, { name }));
-            logger.info({ name, url: att.url }, "Added command attachment");
-          } else {
-            logger.warn({ status: res.status, name: att.name }, "Failed to fetch command attachment");
-          }
-        } catch (err) {
-          logger.warn({ err, name: att.name }, "Error fetching command attachment");
-        }
+        const name = att.name ?? "file";
+        files.push(new AttachmentBuilder(att.url, { name }));
+        logger.info({ name, url: att.url }, "Added command attachment");
       }
     }
 
