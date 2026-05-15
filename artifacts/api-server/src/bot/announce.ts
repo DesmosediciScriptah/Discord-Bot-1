@@ -30,7 +30,7 @@ export async function handleSendFilesCommand(interaction: ChatInputCommandIntera
     return;
   }
 
-  const message = interaction.options.getString("message")?.trim() ?? undefined;
+  const message = interaction.options.getString("message")?.trim().replace(/\\n/g, "\n") ?? undefined;
 
   // Collect all provided attachment options
   const attachments = Array.from(
@@ -615,7 +615,7 @@ export async function handleDmRoleCommand(interaction: ChatInputCommandInteracti
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const role = interaction.options.getRole("role", true) as Role;
-  const message = interaction.options.getString("message", true);
+  const message = interaction.options.getString("message", true).replace(/\\n/g, "\n");
 
   // Collect up to 3 attached files — pass CDN URLs directly, no re-download needed
   const fileBuilders: AttachmentBuilder[] = (["file1", "file2", "file3"] as const)
