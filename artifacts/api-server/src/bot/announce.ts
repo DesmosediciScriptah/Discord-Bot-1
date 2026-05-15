@@ -9,6 +9,7 @@ import {
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
   type TextChannel,
+  type Role,
 } from "discord.js";
 import { logger } from "../lib/logger";
 
@@ -605,4 +606,62 @@ async function _doDiscohookSend(
 
   logger.info({ userId: interaction.user.id, channelId: channel.id, sent }, "Bot sent Discohook message");
   await interaction.editReply(`Done! Sent ${sent} message${sent !== 1 ? "s" : ""}.`);
+}
+
+// ─── /dmrole ──────────────────────────────────────────────────────────────────
+
+export async function handleDmRoleCommand(interaction: ChatInputCommandInteraction) {
+  logger.info({ userId: interaction.user.id }, "handleDmRoleCommand called");
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const role = interaction.options.getRole("role", true) as Role;
+  const message = interaction.options.getString("message", true);
+
+  // Collect up to 3 attached files — pass CDN URLs directly, no re-download needed
+  const fileBuilders: AttachmentBuilder[] = (["file1", "file2", "file3"] as const)
+    .map((n) => interaction.options.getAttachment(n))
+    .filter((a): a is NonNullable<typeof a> => a !== null)
+    .map((a) => new AttachmentBuilder(a.url, { name: a.name }));
+
+  const guild = interaction.guild;
+  if (!guild) {
+    await interaction.editReply("This command must be used inside a server.");
+    return;
+  }
+
+  // Fetch all members so the cache is complete
+  await guild.members.fetch();
+
+  const targets = role.members;
+  if (targets.size === 0) {
+    await interaction.editReply(`No members found with the **${role.name}** role.`);
+    return;
+  }
+
+  logger.info({ roleId: role.id, roleName: role.name, count: targets.size }, "Starting mass DM");
+
+  let sent = 0;
+  let failed = 0;
+
+  for (const [, member] of targets) {
+    // Small delay between DMs to stay well within Discord's rate limits
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      await member.send({
+        content: message,
+        ...(fileBuilders.length > 0 ? { files: fileBuilders } : {}),
+      });
+      sent++;
+      logger.info({ userId: member.id }, "DM sent");
+    } catch (err) {
+      failed++;
+      logger.warn({ err, userId: member.id }, "Could not DM member (DMs likely disabled)");
+    }
+  }
+
+  logger.info({ roleId: role.id, sent, failed }, "Mass DM complete");
+  await interaction.editReply(
+    `Done! Sent DMs to **${sent}** member${sent !== 1 ? "s" : ""} with the **${role.name}** role.` +
+      (failed > 0 ? `\n⚠️ Could not reach **${failed}** member${failed !== 1 ? "s" : ""} (DMs disabled).` : ""),
+  );
 }

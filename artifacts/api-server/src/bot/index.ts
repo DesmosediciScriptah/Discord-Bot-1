@@ -48,6 +48,7 @@ import {
   handleDiscohookCommand,
   handleDiscohookFallbackModal,
   handleSendFilesCommand,
+  handleDmRoleCommand,
   resolveDiscohookUrl,
   buildEmbeds,
   type DiscohookEmbed,
@@ -295,6 +296,25 @@ const commands = [
     for (let i = 1; i <= SENDFILES_SLOT_COUNT; i++) {
       cmd.addAttachmentOption((opt) =>
         opt.setName(`file${i}`).setDescription(`File ${i}`).setRequired(false),
+      );
+    }
+    return cmd;
+  })(),
+
+  (() => {
+    const cmd = new SlashCommandBuilder()
+      .setName("dmrole")
+      .setDescription("[Admin] DM all members with a specific role")
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+      .addRoleOption((opt) =>
+        opt.setName("role").setDescription("Role whose members will receive the DM").setRequired(true),
+      )
+      .addStringOption((opt) =>
+        opt.setName("message").setDescription("Message to send in the DM").setRequired(true),
+      );
+    for (let i = 1; i <= 3; i++) {
+      cmd.addAttachmentOption((opt) =>
+        opt.setName(`file${i}`).setDescription(`File/image to attach (${i} of 3)`).setRequired(false),
       );
     }
     return cmd;
@@ -1033,6 +1053,9 @@ export async function startBot() {
             break;
           case "sendfiles":
             await handleSendFilesCommand(interaction);
+            break;
+          case "dmrole":
+            await handleDmRoleCommand(interaction);
             break;
           case "lockdown":
             await handleLockdownCommand(interaction, client);
