@@ -647,8 +647,9 @@ export async function handleDmRoleCommand(interaction: ChatInputCommandInteracti
     // Small delay between DMs to stay well within Discord's rate limits
     await new Promise((r) => setTimeout(r, 500));
     try {
+      const personalised = message.replace(/\{mention\}/gi, `<@${member.id}>`);
       await member.send({
-        content: message,
+        content: personalised,
         ...(fileBuilders.length > 0 ? { files: fileBuilders } : {}),
       });
       sent++;
